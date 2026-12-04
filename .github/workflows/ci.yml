@@ -11,7 +11,12 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Check out the repository
@@ -21,6 +26,12 @@ jobs:
       - name: Set up the pinned Rust toolchain
         run: rustup show active-toolchain
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
       - name: Test all workspace features
         run: cargo test --locked --workspace --all-features
+      - name: Build API documentation
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+        run: cargo doc --locked --workspace --all-features --no-deps

@@ -6,6 +6,7 @@ members = ["crates/cx-query", "crates/cx-query-gpui", "crates/cx-query-http"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
+repository = "https://github.com/ryohey/cx-query"
 
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
