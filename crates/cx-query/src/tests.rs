@@ -177,7 +177,9 @@ fn an_invalidation_reaches_dependents_and_stops_at_a_same_output() {
             .is_some_and(|d| **d == "hello, Bea")
     });
     assert_eq!(counts.of(&Greeting(1)), 2);
-    assert!(heard.load(Ordering::SeqCst) > before);
+    until("the greeting observer is notified", || {
+        heard.load(Ordering::SeqCst) > before
+    });
 }
 
 #[test]
@@ -203,6 +205,9 @@ fn a_failed_dependency_fails_its_dependent_once_and_is_reported_once() {
     // The name retried itself; the greeting did not retry for it.
     assert_eq!(counts.of(&Name(7)), 3);
     assert_eq!(counts.of(&Greeting(7)), 1);
+    until("the dependency failure is heard", || {
+        !reports.lock().unwrap().is_empty()
+    });
     assert_eq!(*reports.lock().unwrap(), vec!["Name(7)".to_string()]);
 }
 
