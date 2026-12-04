@@ -1,11 +1,79 @@
 # cx-query
 
-Define what a view needs as a Rust type. cx-query fetches that data once
-per in-flight key, shares the result, and tracks when to refresh it.
+Let your Rust views ask for data by type. Reuse the client you already
+have and let cx-query share, cache, and refresh query results.
 
-Inspired by TanStack Query. Use the same typed queries in a GUI, a
-command-line tool, or a test. The core runs on its own background runtime
-by default.
+## Why?
+
+As an app grows, the same loading, error, and refresh logic spreads
+through its views. Several views can ask for the same data at once, and
+a refresh can fail while the last result is still worth showing.
+
+With cx-query, a Rust value identifies the data and its type determines
+the result. The query client shares in-flight fetches, tracks freshness,
+and keeps the last good result if a refresh fails. The app decides where
+the data comes from. Views render the result and keep their own edits
+and selections.
+
+Inspired by [TanStack Query](https://tanstack.com/query/). The same query
+runs in a GUI, a command-line tool, or a test.
+
+## In a GPUI view
+
+Call `cx.query` in render. Views asking for the same query share its
+result and redraw when it changes. See [GPUI setup](#gpui-setup) for
+the dependencies and initialization.
+
+```rust,ignore
+use cx_query::prelude::*;
+use cx_query_gpui::QueryView;
+use gpui::{ParentElement, div};
+
+// Inside render
+match cx.query(Catalog(self.catalog_id)) {
+    Loading => div().child("Loading…"),
+    Ready(items) => div().child(format!("{} items", items.len())),
+    Failed(error) => div().child(format!("Couldn't load: {error}")),
+}
+```
+
+## Bring your own data client
+
+Provide your application's data client at startup. A query retrieves it
+by type, so the same view works whether the client reads from memory,
+disk, or the network.
+
+```rust,ignore
+use cx_query::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Catalog(u64);
+
+impl Query for Catalog {
+    type Output = Vec<Item>;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+        ctx.try_get::<CatalogStore>()?.items(self.0).await
+    }
+}
+```
+
+Here `CatalogStore` and `Item` are app types. Pass a shared handle to
+`Client::builder().provide(catalog_store.clone()).build()`. Give each
+session its own query client when credentials determine which data it
+can read.
+
+When an event arrives or a write completes, update your data source
+first and then notify the query client.
+
+```rust,ignore
+catalog_store.apply(change)?;
+client.invalidate(&Catalog(catalog_id));
+```
+
+Invalidation marks the query stale and checks it again if it's in use.
+Your data layer owns the ordering and merge rules for snapshots and
+events.
 
 ## Try it
 
@@ -75,10 +143,7 @@ let data: TodoData = ctx.try_get::<Http>()?.get_json_with(url, |request| {
 }).await?;
 ```
 
-Applications can also provide their own API client with
-`Client::builder().provide(api)` and use `ctx.try_get::<MyApi>()?` in the
-query. Include any input that changes the response in the query key. Use
-a client per session when credentials determine which data a query sees.
+Include any input that changes the response in the query key.
 
 Use `ctx.query(other).await` to build on another query. For local files,
 use `ctx.depends_on(Revision::file(path))` to check freshness without
@@ -93,7 +158,7 @@ to inspect the original transport, decoding, or query error.
 | [`cx-query-http`](crates/cx-query-http) | HTTP GET and typed JSON decoding |
 | [`cx-query-gpui`](crates/cx-query-gpui) | Read queries in render and redraw when results change |
 
-### Use in GPUI
+### GPUI setup
 
 The adapter uses the types from the `gpui-pre` package. Add these entries
 to the same dependency table. CI uses `gpui-pre` 0.3.9.
@@ -104,25 +169,7 @@ gpui = { package = "gpui-pre", version = "=0.3.9" }
 ```
 
 Call `cx_query_gpui::init(cx, client)` once with your GPUI `App` and the
-configured client from the HTTP example. Then use the query in render.
-
-```rust,ignore
-use cx_query::Fetched;
-use cx_query_gpui::QueryView;
-use gpui::{Context, IntoElement, ParentElement, Render, Window, div};
-
-struct TodoView;
-
-impl Render for TodoView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match cx.query(Todo(1)) {
-            Fetched::Loading => div().child("Loading…"),
-            Fetched::Ready(todo) => div().child(todo.title.clone()),
-            Fetched::Failed(error) => div().child(format!("Couldn't load: {error}")),
-        }
-    }
-}
-```
+query client you configured at startup.
 
 See [the design notes](DESIGN.md) for cache policy, the reasoning behind
 typed keys, and lessons from moving a desktop app's catalogs onto queries.
