@@ -114,7 +114,7 @@ the compiler checks the key, its fields and its output.
 |---|---|---|
 | `cx-query` | `Query`, `FetchCtx`, `Client`, options, revisions, the store | anyhow |
 | `cx-query-gpui` | `cx.query`, `cx.fetch`, `cx.prefetch`, `cx.invalidate`, the prelude | cx-query, gpui |
-| `cx-query-http` (planned) | HTTP queries whose revision is the response's ETag | cx-query, an HTTP client |
+| `cx-query-http` | HTTP GET and typed JSON decoding for use in a query | ureq, serde |
 
 The core does not depend on gpui. Fetches run on background threads, and
 gpui's `Context` lives on the main thread and is not `Send`, so the
@@ -126,10 +126,9 @@ An integration is a crate rather than a feature, so gpui's versions and
 the HTTP client's never move cx-query's. The crates share one workspace,
 so the split costs nothing to maintain.
 
-`cx-query-http` gets a crate of its own for a reason beyond packaging:
-an HTTP ETag works like a file's revision ("check, and fetch again only
-if it changed"), so the same freshness model carries over to HTTP with
-`If-None-Match`. It is not needed to start, so it comes later.
+`cx-query-http` provides a shared HTTP client. A JSON query follows the
+client's stale-time and invalidation rules and issues a GET when it needs
+fresh data. Conditional requests using ETags are a future extension.
 
 ## The layers
 
@@ -192,6 +191,51 @@ while it runs.
 
 ## Use
 
+### Read a JSON API
+
+Add `cx-query-http` alongside `cx-query`. Provide one `Http` at startup
+and make the API read a typed query. For a response shaped like
+`{"id":1,"title":"Buy milk"}`:
+
+```rust,ignore
+use cx_query::prelude::*;
+use cx_query_http::Http;
+use serde::Deserialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Todo(String);
+
+#[derive(Deserialize)]
+struct TodoData {
+    id: u64,
+    title: String,
+}
+
+impl Query for Todo {
+    type Output = TodoData;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<TodoData> {
+        ctx.get::<Http>().get_json(&self.0)
+    }
+}
+
+let client = Client::builder().provide(Http::new()).build();
+let todo = cx_query::block_on(client.fetch(Todo(url)))?;
+```
+
+Run the [complete example](crates/cx-query-http/examples/get_json.rs)
+with any HTTP or HTTPS endpoint returning that JSON shape.
+
+```sh
+cargo run -p cx-query-http --example get_json -- "$TODO_API_URL"
+```
+
+In GPUI, pass the configured client to `cx_query_gpui::init(cx, client)`
+once and use `cx.query(Todo(url))` in render. The GET and decoding run on
+a query worker, and requests for the same key share the in-flight fetch.
+
+### A query without HTTP
+
 Define a query and fetch it with a client. The same client shares an
 in-flight fetch among callers of the same key.
 
@@ -213,10 +257,11 @@ let client = Client::builder().build();
 assert_eq!(*cx_query::block_on(client.fetch(Square(3))).unwrap(), 9);
 ```
 
-A query built on another, with outside handles provided at build:
+A query can use the same HTTP client and depend on another query.
 
 ```rust,ignore
 use cx_query::prelude::*;
+use cx_query_http::Http;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -228,7 +273,8 @@ impl Query for User {
     type Output = UserData;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<UserData> {
-        ctx.get::<Http>().get_json(format!("/users/{}", self.id)).await
+        ctx.get::<Http>()
+            .get_json(&format!("https://api.example.com/users/{}", self.id))
     }
 }
 
@@ -246,7 +292,8 @@ impl Query for Repos {
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Repo>> {
         let user = ctx.query(User { id: self.user }).await?;
-        ctx.get::<Http>().get_json(format!("/users/{}/repos", user.login)).await
+        ctx.get::<Http>()
+            .get_json(&format!("https://api.example.com/users/{}/repos", user.login))
     }
 }
 ```
@@ -296,7 +343,7 @@ cx.invalidate(&Timeline::Latest);
 Without gpui, and in tests, the same queries run on a client of their own:
 
 ```rust,ignore
-let client = Client::builder().provide(FakeHttp::default()).build();
+let client = Client::builder().provide(Http::new()).build();
 let user = cx_query::block_on(client.fetch(User { id: 1 }))?;
 ```
 
