@@ -1,0 +1,62 @@
+//! What a view sees of a query now.
+
+use std::ops::Deref;
+use std::sync::Arc;
+
+/// A query's state for a view. `Failed` only while there is no output: a
+/// refresh that fails keeps `Ready`, with the error in [`Data::error`].
+pub enum Fetched<T> {
+    Loading,
+    Ready(Data<T>),
+    Failed(Arc<anyhow::Error>),
+}
+
+impl<T> Fetched<T> {
+    pub fn data(&self) -> Option<&Data<T>> {
+        match self {
+            Fetched::Ready(data) => Some(data),
+            _ => None,
+        }
+    }
+}
+
+/// A query's output, read through `Deref`.
+pub struct Data<T> {
+    pub(crate) output: Arc<T>,
+    pub(crate) refreshing: bool,
+    pub(crate) error: Option<Arc<anyhow::Error>>,
+}
+
+impl<T> Data<T> {
+    pub fn output(&self) -> &Arc<T> {
+        &self.output
+    }
+
+    /// A fetch of newer data is running.
+    pub fn refreshing(&self) -> bool {
+        self.refreshing
+    }
+
+    /// The error of the last refresh, when it failed.
+    pub fn error(&self) -> Option<&Arc<anyhow::Error>> {
+        self.error.as_ref()
+    }
+}
+
+impl<T> Deref for Data<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.output
+    }
+}
+
+impl<T> Clone for Data<T> {
+    fn clone(&self) -> Self {
+        Self {
+            output: self.output.clone(),
+            refreshing: self.refreshing,
+            error: self.error.clone(),
+        }
+    }
+}
