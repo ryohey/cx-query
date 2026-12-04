@@ -63,6 +63,10 @@ Here `CatalogStore` and `Item` are app types. Pass a shared handle to
 session its own query client when credentials determine which data it
 can read.
 
+The same pattern works with reqwest and generated API clients. See
+[HTTP clients and middleware](HTTP.md) for authorization, response
+headers, rate limits, and Tokio setup.
+
 When an event arrives or a write completes, update your data source
 first and then notify the query client.
 
@@ -77,7 +81,8 @@ events.
 
 ## Try it
 
-From this repository, fetch a to-do item from a sample JSON API.
+From this repository, fetch a to-do item from a sample JSON API with the
+optional `cx-query-http` helper.
 
 ```sh
 cargo run --locked -p cx-query-http --example get_json -- https://jsonplaceholder.typicode.com/todos/1
@@ -155,7 +160,7 @@ to inspect the original transport, decoding, or query error.
 | Crate | Use it for |
 | --- | --- |
 | [`cx-query`](crates/cx-query) | The query client, cache, dependency tracking, and runtime |
-| [`cx-query-http`](crates/cx-query-http) | HTTP GET and typed JSON decoding |
+| [`cx-query-http`](crates/cx-query-http) | Optional ureq-based JSON GET helper |
 | [`cx-query-gpui`](crates/cx-query-gpui) | Read queries in render and redraw when results change |
 
 ### GPUI setup
