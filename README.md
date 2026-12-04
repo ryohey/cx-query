@@ -85,7 +85,7 @@ Run the [HTTP example](crates/cx-query/examples/http.rs) to fetch typed
 JSON from an API and download an image through one shared reqwest client.
 
 ```sh
-cargo run --locked -p cx-query --features tokio --example http -- https://jsonplaceholder.typicode.com/todos/1 https://raw.githubusercontent.com/rust-lang/rust-artwork/master/logo/rust-logo-128x128.png
+cargo run --locked -p cx-query --features tokio --example http -- https://jsonplaceholder.typicode.com/todos/1 https://httpbin.org/image/png
 ```
 
 ## Use in an application
