@@ -32,8 +32,10 @@ mod options;
 mod revision;
 mod runtime;
 
-pub use client::{Client, ClientBuilder, Cycle, DependencyFailed, Failure, Id, Observer};
-pub use ctx::FetchCtx;
+pub use client::{
+    Client, ClientBuilder, Cycle, DependencyFailed, Failure, FetchPanicked, Id, Observer,
+};
+pub use ctx::{FetchCtx, MissingDependency};
 pub use fetched::{Data, Fetched};
 pub use options::{GcTime, Interval, Options, Retry, StaleTime};
 pub use revision::Revision;

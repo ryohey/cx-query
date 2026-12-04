@@ -10,6 +10,7 @@ keywords = ["http", "json", "query"]
 
 [dependencies]
 anyhow = "1"
+blocking = "1.7"
 serde = "1"
 serde_json = "1"
 ureq = "3"

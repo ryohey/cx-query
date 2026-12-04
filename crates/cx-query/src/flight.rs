@@ -36,6 +36,10 @@ impl Flight {
         state.waiters > 0 || state.kept
     }
 
+    pub(crate) fn is_finished(&self) -> bool {
+        self.state().outcome.is_some()
+    }
+
     pub(crate) fn finish(&self, outcome: Outcome) {
         let mut state = self.state();
         state.outcome = Some(outcome);

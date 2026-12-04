@@ -377,3 +377,52 @@ fn peek_starts_nothing_and_failures_say_whether_output_was_kept() {
         Some("Ann")
     );
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Setup {
+    Missing,
+    Panics,
+    Ready,
+}
+
+impl Query for Setup {
+    type Output = ();
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<()> {
+        match self {
+            Self::Missing => {
+                ctx.try_get::<u64>()?;
+            }
+            Self::Panics => {
+                ctx.get::<u64>();
+            }
+            Self::Ready => {}
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn missing_handles_and_panics_finish_the_fetch() {
+    let client = Client::builder().runtime(crate::Threads::new(1)).build();
+    let observer = client.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let missing = block_on(client.fetch(Setup::Missing)).unwrap_err();
+        let panic = block_on(client.fetch(Setup::Panics)).unwrap_err();
+        send.send((missing, panic, block_on(client.fetch(Setup::Ready))))
+            .unwrap();
+    });
+    let (missing, panic, next) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    let cause = missing
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::MissingDependency>());
+    assert_eq!(cause.unwrap().type_name(), "u64");
+    assert!(
+        panic
+            .chain()
+            .any(|cause| cause.is::<crate::FetchPanicked>())
+    );
+    assert!(next.is_ok());
+    assert_eq!(observer.fetching(), 0);
+}

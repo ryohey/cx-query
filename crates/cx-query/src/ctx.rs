@@ -3,8 +3,29 @@
 use crate::client::{DependencyFailed, Id, Inner};
 use crate::flight::Flight;
 use crate::{Query, Revision};
-use std::any::{Any, TypeId};
+use std::any::{TypeId, type_name};
+use std::fmt;
 use std::sync::{Arc, Mutex};
+
+/// A handle that was not provided when building the client.
+#[derive(Debug)]
+pub struct MissingDependency {
+    type_name: &'static str,
+}
+
+impl MissingDependency {
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+}
+
+impl fmt::Display for MissingDependency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cx-query: no {} provided to the client", self.type_name)
+    }
+}
+
+impl std::error::Error for MissingDependency {}
 
 /// A fetch's view of its client.
 pub struct FetchCtx {
@@ -41,16 +62,24 @@ impl FetchCtx {
     }
 
     /// The handle of type `T` provided to the client.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no handle of that type was provided. Use [`Self::try_get`]
+    /// to report missing configuration as a fetch error.
     pub fn get<T: Send + Sync + 'static>(&self) -> &T {
+        self.try_get::<T>()
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Get a provided handle or return its missing type as an error.
+    pub fn try_get<T: Send + Sync + 'static>(&self) -> Result<&T, MissingDependency> {
         self.inner
             .handles
             .get(&TypeId::of::<T>())
-            .and_then(|handle| (handle.as_ref() as &dyn Any).downcast_ref::<T>())
-            .unwrap_or_else(|| {
-                panic!(
-                    "cx-query: no {} provided to the client",
-                    std::any::type_name::<T>()
-                )
+            .and_then(|handle| handle.downcast_ref::<T>())
+            .ok_or(MissingDependency {
+                type_name: type_name::<T>(),
             })
     }
 

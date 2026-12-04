@@ -6,11 +6,15 @@ use crate::fetched::{Data, Fetched};
 use crate::flight::{Flight, Wait};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
 use crate::runtime::{BoxFuture, Runtime, Threads};
-use crate::{Query, Revision};
+use crate::{MissingDependency, Query, Revision};
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::future::poll_fn;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// Queries' entries and the fetches that fill them. Clones share them.
@@ -57,7 +61,11 @@ impl fmt::Display for DependencyFailed {
     }
 }
 
-impl std::error::Error for DependencyFailed {}
+impl std::error::Error for DependencyFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref().as_ref())
+    }
+}
 
 /// A fetch waited, directly or through others, on itself.
 #[derive(Debug)]
@@ -73,6 +81,20 @@ impl fmt::Display for Cycle {
 
 impl std::error::Error for Cycle {}
 
+/// Query code panicked while a fetch was running.
+#[derive(Debug)]
+pub struct FetchPanicked {
+    message: String,
+}
+
+impl fmt::Display for FetchPanicked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "query fetch panicked: {}", self.message)
+    }
+}
+
+impl std::error::Error for FetchPanicked {}
+
 /// A failure shared by every caller of one fetch.
 #[derive(Debug)]
 struct Shared(Arc<anyhow::Error>);
@@ -83,7 +105,11 @@ impl fmt::Display for Shared {
     }
 }
 
-impl std::error::Error for Shared {}
+impl std::error::Error for Shared {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref().as_ref())
+    }
+}
 
 type Hook = Arc<dyn Fn(&Failure) + Send + Sync>;
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -215,7 +241,35 @@ fn unindex<Q: Query>(store: &mut Store, query: &(dyn Any + Send + Sync)) {
 }
 
 fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFuture {
-    Box::pin(run::<Q>(inner, id, flight))
+    Box::pin(async move {
+        let result = {
+            let mut fetch = pin!(run::<Q>(inner.clone(), id, flight.clone()));
+            poll_fn(
+                |cx| match catch_unwind(AssertUnwindSafe(|| fetch.as_mut().poll(cx))) {
+                    Ok(poll) => poll.map(Ok),
+                    Err(panic) => Poll::Ready(Err(panic)),
+                },
+            )
+            .await
+        };
+        if let Err(panic) = result
+            && !flight.is_finished()
+        {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic payload");
+            inner.fail(
+                id,
+                &flight,
+                FetchPanicked {
+                    message: message.into(),
+                }
+                .into(),
+            );
+        }
+    })
 }
 
 /// A flight: check the entry's sources and dependencies, else fetch it
@@ -268,6 +322,7 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
             }
             Err(error) => {
                 let last = error.is::<DependencyFailed>()
+                    || error.is::<MissingDependency>()
                     || error.is::<Cycle>()
                     || attempt >= retry.times
                     || !flight.wanted();
@@ -647,10 +702,16 @@ impl Inner {
     }
 
     fn interval(self: &Arc<Self>, id: Id, every: Duration) {
-        let inner = self.clone();
+        let client = Arc::downgrade(self);
         self.runtime.spawn(Box::pin(async move {
             loop {
-                inner.runtime.sleep(every).await;
+                let Some(delay) = client.upgrade().map(|inner| inner.runtime.sleep(every)) else {
+                    return;
+                };
+                delay.await;
+                let Some(inner) = client.upgrade() else {
+                    return;
+                };
                 let mut store = inner.lock();
                 let Some(entry) = store.entries.get_mut(&id) else {
                     return;
@@ -743,6 +804,8 @@ impl Client {
     }
 
     /// The output of `query`, fetched when stale.
+    ///
+    /// Use [`anyhow::Error::chain`] to inspect the original error of a shared fetch.
     pub fn fetch<Q: Query>(
         &self,
         query: Q,

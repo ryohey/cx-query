@@ -130,7 +130,9 @@ so the split costs nothing to maintain.
 
 `cx-query-http` provides a shared HTTP client. A JSON query follows the
 client's stale-time and invalidation rules and issues a GET when it needs
-fresh data. Conditional requests using ETags are a future extension.
+fresh data. The asynchronous HTTP helpers use a blocking pool separate
+from the query executor. Conditional requests using ETags are a future
+extension.
 
 ## The layers
 
@@ -217,7 +219,7 @@ impl Query for Todo {
     type Output = TodoData;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<TodoData> {
-        ctx.get::<Http>().get_json(&self.0)
+        ctx.try_get::<Http>()?.get_json_async(&self.0).await
     }
 }
 
@@ -275,8 +277,9 @@ impl Query for User {
     type Output = UserData;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<UserData> {
-        ctx.get::<Http>()
-            .get_json(&format!("https://api.example.com/users/{}", self.id))
+        ctx.try_get::<Http>()?
+            .get_json_async(&format!("https://api.example.com/users/{}", self.id))
+            .await
     }
 }
 
@@ -294,8 +297,9 @@ impl Query for Repos {
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Repo>> {
         let user = ctx.query(User { id: self.user }).await?;
-        ctx.get::<Http>()
-            .get_json(&format!("https://api.example.com/users/{}/repos", user.login))
+        ctx.try_get::<Http>()?
+            .get_json_async(&format!("https://api.example.com/users/{}/repos", user.login))
+            .await
     }
 }
 ```
@@ -534,13 +538,15 @@ cost.
 | Call | Does |
 |---|---|
 | `ctx.query(q).await` | the other query's `Arc<Output>`; records it as a dependency |
-| `ctx.get::<T>()` | the handle of type `T` provided at build |
+| `ctx.try_get::<T>()?` | the provided handle of type `T`, or a missing-dependency error |
+| `ctx.get::<T>()` | the provided handle of type `T`, panicking if absent |
 | `ctx.depends_on(revision)` | a source this entry is read from, with its revision now |
 | `ctx.cancelled()` | whether anyone still waits, for long synchronous work that stops early |
 
 `ctx.query` is lazy: it starts or joins the other query when awaited.
-`ctx.get::<T>()` panics with the type's name when no handle of that type
-was provided, since that is a setup error, not a fetch failure.
+Use `ctx.try_get::<T>()?` when missing configuration should be reported
+by the query. The client skips retries for that error. If query code
+panics, the caller receives a `FetchPanicked` error after unwinding.
 
 ## Freshness
 

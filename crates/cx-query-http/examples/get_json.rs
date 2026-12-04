@@ -15,7 +15,7 @@ impl Query for Todo {
     type Output = TodoData;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<TodoData> {
-        ctx.get::<Http>().get_json(&self.0)
+        ctx.try_get::<Http>()?.get_json_async(&self.0).await
     }
 }
 
