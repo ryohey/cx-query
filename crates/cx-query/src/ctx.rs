@@ -43,6 +43,19 @@ pub(crate) struct Reads {
 }
 
 impl FetchCtx {
+    pub(crate) fn for_page(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            id: self.id,
+            flight: self.flight.clone(),
+            reads: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn into_reads(self) -> Reads {
+        self.reads.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The other query's output; it becomes a dependency of this entry.
     /// Its failure comes back as a [`DependencyFailed`], which this fetch
     /// does not retry: the query that failed retries itself.
@@ -95,7 +108,7 @@ impl FetchCtx {
         !self.flight.wanted()
     }
 
-    fn reads(&self) -> std::sync::MutexGuard<'_, Reads> {
+    pub(crate) fn reads(&self) -> std::sync::MutexGuard<'_, Reads> {
         self.reads.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

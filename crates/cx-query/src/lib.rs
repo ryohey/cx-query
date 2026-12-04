@@ -28,6 +28,7 @@ mod client;
 mod ctx;
 mod fetched;
 mod flight;
+mod infinite;
 mod options;
 mod revision;
 mod runtime;
@@ -37,6 +38,7 @@ pub use client::{
 };
 pub use ctx::{FetchCtx, MissingDependency};
 pub use fetched::{Data, Fetched};
+pub use infinite::{Infinite, InfiniteData, InfiniteQuery};
 pub use options::{GcTime, Interval, Options, Retry, StaleTime};
 pub use revision::Revision;
 pub use runtime::{BoxFuture, Runtime, Threads, block_on};
@@ -73,8 +75,14 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 
 pub mod prelude {
     pub use crate::Fetched::{self, Failed, Loading, Ready};
-    pub use crate::{Client, FetchCtx, GcTime, Options, Query, Revision, StaleTime};
+    pub use crate::{
+        Client, FetchCtx, GcTime, Infinite, InfiniteData, InfiniteQuery, Options, Query, Revision,
+        StaleTime,
+    };
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pagination_tests;

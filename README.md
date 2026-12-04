@@ -37,6 +37,64 @@ cx.with_queries(|cx| match cx.query(Catalog(self.catalog_id)) {
 })
 ```
 
+## Pagination
+
+An `InfiniteQuery` key identifies the whole list. Its page parameter can
+be an opaque API cursor, a page number, or an offset.
+
+```rust,ignore
+use cx_query::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Messages(u64);
+
+impl InfiniteQuery for Messages {
+    type Page = MessagePage;
+    type PageParam = Option<String>;
+
+    fn initial_page_param(&self) -> Self::PageParam {
+        None
+    }
+
+    async fn fetch_page(&self, cx: &FetchCtx, before: &Self::PageParam) -> anyhow::Result<MessagePage> {
+        cx.try_get::<MessageApi>()?.history(self.0, before.as_deref()).await
+    }
+
+    fn get_next_page_param(&self, last: &MessagePage, _: &Self::PageParam) -> Option<Self::PageParam> {
+        last.next_cursor.clone().map(Some)
+    }
+}
+```
+
+`MessageApi` and `MessagePage` are app types. In GPUI, read
+`cx.infinite_query(Messages(channel_id))` within `cx.with_queries`. On
+`Ready(data)`, render `data.pages().flat_map(|page| &page.messages)`.
+Use the same action in a Load more button or a list's scroll handler.
+
+```rust,ignore
+use cx_query_gpui::QueryApp;
+
+// In the Ready branch, configure the current list's scroll handler.
+let can_load = data.has_next_page() && !data.refreshing() && data.next_page_error().is_none();
+list_state.set_scroll_handler(move |event, _, cx| {
+    if can_load && event.visible_range.end.saturating_add(8) >= event.count {
+        cx.fetch_next_page(Messages(channel_id)).detach();
+    }
+});
+```
+
+`is_fetching_next_page()` drives a loading row, and
+`next_page_error()` lets you offer a retry while keeping the loaded pages
+visible. Outside GPUI, use `client.fetch_next_page(key).await`. Invalidate
+with `client.invalidate(&Infinite(key))` to refresh retained pages in
+order using fresh cursors. `max_pages()` can cap retention for long lists.
+Concurrent calls for a list share its in-flight request.
+
+For a UI that jumps directly to a page, include the page number in a
+regular `Query` key so each page can be fetched and cached independently.
+The accumulated-list API follows
+[TanStack Query's infinite queries](https://tanstack.com/query/latest/docs/framework/react/guides/infinite-queries).
+
 ## Bring your own data client
 
 Provide your application's data client at startup. A query retrieves it

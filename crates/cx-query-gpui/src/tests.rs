@@ -97,3 +97,60 @@ fn a_view_observes_only_the_queries_used_in_its_latest_render() {
         );
     });
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct NumberedFeed;
+
+impl InfiniteQuery for NumberedFeed {
+    type Page = u32;
+    type PageParam = u32;
+
+    fn initial_page_param(&self) -> u32 {
+        1
+    }
+
+    async fn fetch_page(&self, _: &FetchCtx, page: &u32) -> anyhow::Result<u32> {
+        Ok(*page)
+    }
+
+    fn get_next_page_param(&self, _: &u32, page: &u32) -> Option<u32> {
+        (*page < 2).then(|| page + 1)
+    }
+}
+
+#[derive(Default)]
+struct FeedView {
+    pages: Vec<u32>,
+}
+
+impl Render for FeedView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.with_queries(|cx| {
+            if let Ready(data) = cx.infinite_query(NumberedFeed) {
+                self.pages = data.pages().copied().collect();
+            }
+            div().child(format!("{:?}", self.pages))
+        })
+    }
+}
+
+#[test]
+fn appending_from_gpui_redraws_the_observing_view() {
+    let mut app = TestAppContext::single();
+    app.executor().allow_parking();
+    app.update(|cx| init(cx, Client::builder().build()));
+    let (view, cx) = app.add_window_view(|_, _| FeedView::default());
+    for expected in [&[1][..], &[1, 2][..]] {
+        if expected.len() == 2 {
+            cx.update(|_, cx| cx.fetch_next_page(NumberedFeed).detach());
+        }
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if cx.update(|_, cx| view.read(cx).pages == expected) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cx.update(|_, cx| view.read(cx).pages.clone()), expected);
+    }
+}

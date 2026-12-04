@@ -2,11 +2,11 @@
 //! changes reach.
 
 use crate::ctx::{FetchCtx, Reads};
-use crate::fetched::{Data, Fetched};
-use crate::flight::{Flight, Outcome, Snapshot};
+use crate::fetched::{Data, FetchError, Fetched};
+use crate::flight::{FetchKind, Flight, Outcome, Snapshot};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
 use crate::runtime::{BoxFuture, Runtime, Threads};
-use crate::{MissingDependency, Query, Revision};
+use crate::{Infinite, InfiniteData, InfiniteQuery, MissingDependency, Query, Revision};
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -146,8 +146,7 @@ struct Entry {
     output: Option<Snapshot>,
     weight: u64,
     /// The last fetch's error, until one succeeds.
-    error: Option<Arc<anyhow::Error>>,
-    failed: bool,
+    error: Option<FetchError>,
     /// When the output was last fetched or found still current.
     checked_at: Option<Instant>,
     /// Invalidated, or read from a source that moved.
@@ -177,7 +176,6 @@ impl Entry {
             output: None,
             weight: 0,
             error: None,
-            failed: false,
             checked_at: None,
             stale: false,
             sources: Vec::new(),
@@ -208,7 +206,7 @@ impl Entry {
     /// Whether a trigger checks it.
     fn is_stale(&self, now: Instant) -> bool {
         self.stale
-            || self.failed
+            || self.error.is_some()
             || self.output.is_none()
             || match self.options.stale_time {
                 StaleTime::Never => false,
@@ -292,8 +290,10 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
             .downcast_ref::<Q>()
             .expect("an entry holds its query")
             .clone();
-        let check = (entry.output.is_some() && !entry.sources.is_empty())
-            .then(|| (entry.sources.clone(), entry.deps.clone()));
+        let check = (flight.kind == FetchKind::Refresh
+            && entry.output.is_some()
+            && !entry.sources.is_empty())
+        .then(|| (entry.sources.clone(), entry.deps.clone()));
         (query, check, entry.options.retry)
     };
     if let Some((sources, deps)) = check
@@ -311,7 +311,7 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
             reads: Mutex::default(),
         };
         let result = query.fetch(&ctx).await;
-        let reads = ctx.reads.into_inner().unwrap_or_else(|e| e.into_inner());
+        let reads = ctx.into_reads();
         match result {
             Ok(output) => {
                 inner.commit::<Q>(id, &flight, output, reads);
@@ -337,6 +337,10 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn previous<Q: Query>(&self, id: Id) -> Option<Arc<Q::Output>> {
+        self.lock().entries.get(&id)?.output::<Q>()
     }
 
     /// The entry of `query`, made if missing.
@@ -367,6 +371,16 @@ impl Inner {
 
     /// The entry's flight, started if none runs.
     fn begin(self: &Arc<Self>, store: &mut Store, id: Id, kept: bool) -> Arc<Flight> {
+        self.begin_as(store, id, kept, FetchKind::Refresh)
+    }
+
+    fn begin_as(
+        self: &Arc<Self>,
+        store: &mut Store,
+        id: Id,
+        kept: bool,
+        kind: FetchKind,
+    ) -> Arc<Flight> {
         let entry = store.entries.get_mut(&id).expect("an entry begun exists");
         if let Some(flight) = &entry.flight {
             if kept {
@@ -374,7 +388,7 @@ impl Inner {
             }
             return flight.clone();
         }
-        let flight = Arc::new(Flight::default());
+        let flight = Arc::new(Flight::new(kind));
         if kept {
             flight.keep();
         }
@@ -408,13 +422,7 @@ impl Inner {
                 .or_default()
                 .push((id, flight.clone()));
         }
-        flight.add_waiter();
-        Ok(Wait {
-            inner: self.clone(),
-            from,
-            to: id,
-            flight,
-        })
+        Ok(Wait::new(self.clone(), from, id, flight))
     }
 
     /// The output of `query`, fetched when stale; `from` is the fetch that
@@ -588,7 +596,6 @@ impl Inner {
                 .clone()
                 .expect("a committed entry has an output");
             let had_error = entry.error.take().is_some();
-            entry.failed = false;
             entry.checked_at = Some(Instant::now());
             entry.sources = reads.sources;
             let old_deps = std::mem::replace(&mut entry.deps, reads.deps.clone());
@@ -630,8 +637,10 @@ impl Inner {
             let query = describe_id(&store, id);
             let mut kept_output = false;
             if let Some(entry) = store.entries.get_mut(&id) {
-                entry.error = Some(error.clone());
-                entry.failed = true;
+                entry.error = Some(FetchError {
+                    error: error.clone(),
+                    kind: flight.kind,
+                });
                 kept_output = entry.output.is_some();
             }
             (self.land(&mut store, id, true), query, kept_output)
@@ -820,6 +829,16 @@ struct Wait {
 }
 
 impl Wait {
+    fn new(inner: Arc<Inner>, from: Option<Id>, to: Id, flight: Arc<Flight>) -> Self {
+        flight.add_waiter();
+        Self {
+            inner,
+            from,
+            to,
+            flight,
+        }
+    }
+
     async fn outcome(self) -> Outcome {
         self.flight.outcome().await
     }
@@ -888,6 +907,58 @@ impl Client {
         async move { fetch.await.map(|(output, _, _)| output) }
     }
 
+    /// Append one page of an infinite list, or load its first page.
+    ///
+    /// An in-flight request for the list is shared. Explicitly invalidated
+    /// pages refresh first. At the end of the list, the cached pages are
+    /// returned without a request.
+    pub fn fetch_next_page<Q: InfiniteQuery>(
+        &self,
+        query: Q,
+    ) -> impl Future<Output = anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>> + Send + 'static
+    {
+        let inner = self.inner.clone();
+        async move {
+            let query = Infinite(query);
+            let (wait, notify) = {
+                let mut store = inner.lock();
+                inner.sweep(&mut store);
+                let id = inner.entry_id(&mut store, &query);
+                let entry = store.entries.get_mut(&id).expect("an entry made");
+                entry.touch(Instant::now());
+                if let Some(flight) = &entry.flight {
+                    (
+                        Wait::new(inner.clone(), None, id, flight.clone()),
+                        Vec::new(),
+                    )
+                } else {
+                    let previous = entry.output::<Infinite<Q>>();
+                    let kind = if entry.stale || previous.is_none() {
+                        FetchKind::Refresh
+                    } else if let Some(previous) = previous
+                        && !previous.has_next_page()
+                    {
+                        return Ok(previous);
+                    } else {
+                        FetchKind::NextPage
+                    };
+                    let notify: Vec<_> = entry.observers.values().cloned().collect();
+                    let flight = inner.begin_as(&mut store, id, true, kind);
+                    (Wait::new(inner.clone(), None, id, flight), notify)
+                }
+            };
+            notify.iter().for_each(|observer| observer());
+            let value = wait
+                .outcome()
+                .await
+                .map_err(|error| anyhow::Error::new(Shared(error)))?;
+            Ok(value
+                .output
+                .downcast()
+                .expect("an infinite flight holds its pages"))
+        }
+    }
+
     /// Start fetching `query` if it is stale, and keep it.
     pub fn prefetch<Q: Query>(&self, query: Q) {
         let mut store = self.inner.lock();
@@ -909,22 +980,24 @@ impl Client {
         let id = self.inner.entry_id(&mut store, query);
         let entry = store.entries.get_mut(&id).expect("an entry made");
         entry.touch(Instant::now());
-        if entry.flight.is_none() && (entry.stale || (entry.output.is_none() && !entry.failed)) {
+        if entry.flight.is_none()
+            && (entry.stale || (entry.output.is_none() && entry.error.is_none()))
+        {
             self.inner.begin(&mut store, id, true);
         }
         let entry = store.entries.get_mut(&id).expect("an entry made");
         match entry.output::<Q>() {
             Some(output) => {
-                let refreshing = entry.flight.is_some();
-                entry.refresh_seen |= refreshing;
+                let fetching = entry.flight.as_ref().map(|flight| flight.kind);
+                entry.refresh_seen |= fetching.is_some();
                 Fetched::Ready(Data {
                     output,
-                    refreshing,
+                    fetching,
                     error: entry.error.clone(),
                 })
             }
             None => match (&entry.flight, &entry.error) {
-                (None, Some(error)) => Fetched::Failed(error.clone()),
+                (None, Some(failure)) => Fetched::Failed(failure.error.clone()),
                 _ => Fetched::Loading,
             },
         }

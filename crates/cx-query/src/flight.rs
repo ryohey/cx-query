@@ -12,8 +12,14 @@ pub(crate) struct Snapshot {
 
 pub(crate) type Outcome = Result<Snapshot, Arc<anyhow::Error>>;
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchKind {
+    Refresh,
+    NextPage,
+}
+
 pub(crate) struct Flight {
+    pub(crate) kind: FetchKind,
     state: Mutex<State>,
     finished: Event,
 }
@@ -27,6 +33,14 @@ struct State {
 }
 
 impl Flight {
+    pub(crate) fn new(kind: FetchKind) -> Self {
+        Self {
+            kind,
+            state: Mutex::default(),
+            finished: Event::new(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }

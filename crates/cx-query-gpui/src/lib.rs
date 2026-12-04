@@ -23,7 +23,9 @@
 //! all of them when the view is released.
 
 pub use cx_query;
-use cx_query::{Client, Failure, Fetched, Id, Observer, Query};
+use cx_query::{
+    Client, Failure, Fetched, Id, Infinite, InfiniteData, InfiniteQuery, Observer, Query,
+};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, Context, EntityId, Global, Task, Window};
@@ -114,6 +116,14 @@ pub trait QueryView {
     /// What this view shows of `query` now. The view uses the query until
     /// a `with_queries` render that omits it, and is notified when it changes.
     fn query<Q: Query>(&mut self, query: Q) -> Fetched<Q::Output>;
+
+    /// Observe an infinite list inside this render's query scope.
+    fn infinite_query<Q: InfiniteQuery>(
+        &mut self,
+        query: Q,
+    ) -> Fetched<InfiniteData<Q::Page, Q::PageParam>> {
+        self.query(Infinite(query))
+    }
 }
 
 impl<V: 'static> QueryView for Context<'_, V> {
@@ -195,11 +205,25 @@ pub trait QueryApp {
     /// The output of `query` (fetched when stale), for listeners and async
     /// code.
     fn fetch<Q: Query>(&mut self, query: Q) -> Task<anyhow::Result<Arc<Q::Output>>>;
+
+    /// Load the next page from a scroll or click handler.
+    fn fetch_next_page<Q: InfiniteQuery>(
+        &mut self,
+        query: Q,
+    ) -> Task<anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>>;
 }
 
 impl QueryApp for App {
     fn fetch<Q: Query>(&mut self, query: Q) -> Task<anyhow::Result<Arc<Q::Output>>> {
         let fetch = client(self).fetch(query);
+        self.background_executor().spawn(fetch)
+    }
+
+    fn fetch_next_page<Q: InfiniteQuery>(
+        &mut self,
+        query: Q,
+    ) -> Task<anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>> {
+        let fetch = client(self).fetch_next_page(query);
         self.background_executor().spawn(fetch)
     }
 }

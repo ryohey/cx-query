@@ -1,5 +1,6 @@
 //! What a view sees of a query now.
 
+use crate::flight::FetchKind;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -23,8 +24,14 @@ impl<T> Fetched<T> {
 /// A query's output, read through `Deref`.
 pub struct Data<T> {
     pub(crate) output: Arc<T>,
-    pub(crate) refreshing: bool,
-    pub(crate) error: Option<Arc<anyhow::Error>>,
+    pub(crate) fetching: Option<FetchKind>,
+    pub(crate) error: Option<FetchError>,
+}
+
+#[derive(Clone)]
+pub(crate) struct FetchError {
+    pub(crate) error: Arc<anyhow::Error>,
+    pub(crate) kind: FetchKind,
 }
 
 impl<T> Data<T> {
@@ -34,12 +41,12 @@ impl<T> Data<T> {
 
     /// A fetch of newer data is running.
     pub fn refreshing(&self) -> bool {
-        self.refreshing
+        self.fetching.is_some()
     }
 
     /// The error of the last refresh, when it failed.
     pub fn error(&self) -> Option<&Arc<anyhow::Error>> {
-        self.error.as_ref()
+        self.error.as_ref().map(|failure| &failure.error)
     }
 }
 
@@ -55,7 +62,7 @@ impl<T> Clone for Data<T> {
     fn clone(&self) -> Self {
         Self {
             output: self.output.clone(),
-            refreshing: self.refreshing,
+            fetching: self.fetching,
             error: self.error.clone(),
         }
     }
