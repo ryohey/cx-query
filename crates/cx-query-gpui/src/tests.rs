@@ -20,22 +20,28 @@ impl Query for Answer {
 }
 
 /// Shows the answer twice: one fetch, one observer.
-#[derive(Default)]
 struct Board {
+    show_answer: bool,
     shown: Option<u32>,
 }
 
 impl Render for Board {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let first = cx.query(Answer);
-        let _second = cx.query(Answer);
-        self.shown = first.data().map(|answer| **answer);
-        div().child(format!("{:?}", self.shown))
+        cx.with_queries(|cx| {
+            self.shown = if self.show_answer {
+                let first = cx.query(Answer);
+                let _second = cx.query(Answer);
+                first.data().map(|answer| **answer)
+            } else {
+                None
+            };
+            div().child(format!("{:?}", self.shown))
+        })
     }
 }
 
 #[test]
-fn a_view_is_drawn_again_when_its_query_is_in() {
+fn a_view_observes_only_the_queries_used_in_its_latest_render() {
     let mut app = TestAppContext::single();
     app.executor().allow_parking();
     app.update(|cx| {
@@ -49,7 +55,10 @@ fn a_view_is_drawn_again_when_its_query_is_in() {
                 .build(),
         )
     });
-    let (board, cx) = app.add_window_view(|_, _| Board::default());
+    let (board, cx) = app.add_window_view(|_, _| Board {
+        show_answer: true,
+        shown: None,
+    });
     for _ in 0..500 {
         cx.run_until_parked();
         if cx.update(|_, cx| board.read(cx).shown).is_some() {
@@ -67,4 +76,24 @@ fn a_view_is_drawn_again_when_its_query_is_in() {
             .sum::<usize>()
     });
     assert_eq!(observers, 1);
+
+    cx.update(|_, cx| {
+        board.update(cx, |board, cx| {
+            board.show_answer = false;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| board.read(cx).shown), None);
+    cx.update(|_, cx| {
+        let client = client(cx);
+        client.invalidate(&Answer);
+        assert_eq!(client.fetching(), 0);
+        assert!(
+            cx.global::<Queries>()
+                .views
+                .values()
+                .all(|asks| asks.observers.is_empty())
+        );
+    });
 }

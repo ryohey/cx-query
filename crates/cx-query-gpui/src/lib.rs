@@ -8,16 +8,16 @@
 //!
 //! impl Render for UserCard {
 //!     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-//!         match cx.query(User { id: self.id }) {
+//!         cx.with_queries(|cx| match cx.query(User { id: self.id }) {
 //!             Loading => div().child("Loading…"),
 //!             Failed(e) => div().child(format!("Couldn't load: {e}")),
 //!             Ready(user) => div().child(user.name.clone()),
-//!         }
+//!         })
 //!     }
 //! }
 //! ```
 //!
-//! A view uses the queries it asked for in its last render: each is an
+//! A view uses the queries it asked for in its last `with_queries` scope: each is an
 //! observer of its entry, notifying the view when what it shows changes.
 //! A query the view no longer asks for is let go at its next render, and
 //! all of them when the view is released.
@@ -35,14 +35,10 @@ pub mod prelude {
     pub use cx_query::prelude::*;
 }
 
-/// The client, the views' observers and the frame being drawn.
+/// The client and the views' observers.
 struct Queries {
     client: Client,
     views: HashMap<EntityId, Asks>,
-    /// Counts frames in which a view asked; a frame closes when gpui runs
-    /// its deferred work.
-    frame: u64,
-    frame_open: bool,
     changed: UnboundedSender<EntityId>,
 }
 
@@ -51,10 +47,9 @@ impl Global for Queries {}
 /// One view's queries.
 #[derive(Default)]
 struct Asks {
-    frame: u64,
     observers: HashMap<Id, Observer>,
-    /// What the view asked for in the frame `frame`.
-    asked: HashSet<Id>,
+    /// What the view asked for in the active render scope.
+    asked: Option<HashSet<Id>>,
 }
 
 /// Make `client` the one views ask.
@@ -63,8 +58,6 @@ pub fn init(cx: &mut App, client: Client) {
     cx.set_global(Queries {
         client,
         views: HashMap::new(),
-        frame: 0,
-        frame_open: false,
         changed,
     });
     cx.spawn(async move |cx| {
@@ -114,12 +107,46 @@ pub fn refetch_on_focus<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
 
 /// Queries in a view's render.
 pub trait QueryView {
+    /// Track the queries used by this render. Wrap the whole render body so
+    /// branches that use zero queries release their previous observers too.
+    fn with_queries<R>(&mut self, render: impl FnOnce(&mut Self) -> R) -> R;
+
     /// What this view shows of `query` now. The view uses the query until
-    /// a render that does not ask for it, and is notified when it changes.
+    /// a `with_queries` render that omits it, and is notified when it changes.
     fn query<Q: Query>(&mut self, query: Q) -> Fetched<Q::Output>;
 }
 
 impl<V: 'static> QueryView for Context<'_, V> {
+    fn with_queries<R>(&mut self, render: impl FnOnce(&mut Self) -> R) -> R {
+        let view = self.entity_id();
+        if !self.has_global::<Queries>() {
+            return render(self);
+        }
+        let queries = self.global_mut::<Queries>();
+        let first = !queries.views.contains_key(&view);
+        let asks = queries.views.entry(view).or_default();
+        if asks.asked.is_some() {
+            return render(self);
+        }
+        asks.asked = Some(HashSet::new());
+        if first {
+            self.on_release(move |_, cx| {
+                if cx.has_global::<Queries>() {
+                    cx.global_mut::<Queries>().views.remove(&view);
+                }
+            })
+            .detach();
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(self)));
+        if self.has_global::<Queries>()
+            && let Some(asks) = self.global_mut::<Queries>().views.get_mut(&view)
+            && let Some(asked) = asks.asked.take()
+        {
+            asks.observers.retain(|id, _| asked.contains(id));
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
     fn query<Q: Query>(&mut self, query: Q) -> Fetched<Q::Output> {
         let view = self.entity_id();
         let Some(queries) = self.try_global::<Queries>() else {
@@ -127,89 +154,53 @@ impl<V: 'static> QueryView for Context<'_, V> {
                 "cx_query_gpui::init was not called"
             )));
         };
+        if queries
+            .views
+            .get(&view)
+            .and_then(|asks| asks.asked.as_ref())
+            .is_none()
+        {
+            return Fetched::Failed(Arc::new(anyhow::anyhow!(
+                "cx.query must run inside cx.with_queries"
+            )));
+        }
         let client = queries.client.clone();
-        let id = client.id(&query);
-        let queries = self.global_mut::<Queries>();
-        let opened = !queries.frame_open;
-        if opened {
-            queries.frame_open = true;
-            queries.frame += 1;
-        }
-        let frame = queries.frame;
         let changed = queries.changed.clone();
-        let first = !queries.views.contains_key(&view);
-        let asks = queries.views.entry(view).or_default();
-        let mut let_go = Vec::new();
-        if asks.frame != frame {
-            // A new render: let go what the last one did not ask for.
-            let last = std::mem::take(&mut asks.asked);
-            let gone: Vec<Id> = asks
-                .observers
-                .keys()
-                .filter(|id| !last.contains(id))
-                .copied()
-                .collect();
-            let_go.extend(gone.iter().filter_map(|id| asks.observers.remove(id)));
-            asks.frame = frame;
-        }
-        asks.asked.insert(id);
-        let observed = asks.observers.contains_key(&id);
-        drop(let_go);
-        if opened {
-            self.defer(|cx| cx.global_mut::<Queries>().frame_open = false);
-        }
-        if first {
-            self.on_release(move |_, cx| {
-                if cx.has_global::<Queries>() {
-                    let asks = cx.global_mut::<Queries>().views.remove(&view);
-                    drop(asks);
-                }
-            })
-            .detach();
-        }
-        if !observed {
+        let id = client.id(&query);
+        let asks = self
+            .global_mut::<Queries>()
+            .views
+            .get_mut(&view)
+            .expect("a view has a scope");
+        let id = if asks.observers.contains_key(&id) {
+            id
+        } else {
             let observer = client.observe(&query, move || {
                 changed.unbounded_send(view).ok();
             });
-            if let Some(asks) = self.global_mut::<Queries>().views.get_mut(&view) {
-                asks.observers.insert(id, observer);
-            }
-        }
+            let id = observer.id();
+            asks.observers.insert(id, observer);
+            id
+        };
+        asks.asked
+            .as_mut()
+            .expect("the render scope is active")
+            .insert(id);
         client.read(&query)
     }
 }
 
-/// The client's work from anywhere in the app.
+/// Await a query as a GPUI task.
 pub trait QueryApp {
     /// The output of `query` (fetched when stale), for listeners and async
     /// code.
     fn fetch<Q: Query>(&mut self, query: Q) -> Task<anyhow::Result<Arc<Q::Output>>>;
-    fn prefetch<Q: Query>(&mut self, query: Q);
-    fn invalidate<Q: Query>(&mut self, query: &Q);
-    fn invalidate_all<Q: Query>(&mut self);
-    fn invalidate_where<Q: Query>(&mut self, matches: impl Fn(&Q) -> bool);
 }
 
 impl QueryApp for App {
     fn fetch<Q: Query>(&mut self, query: Q) -> Task<anyhow::Result<Arc<Q::Output>>> {
         let fetch = client(self).fetch(query);
         self.background_executor().spawn(fetch)
-    }
-
-    fn prefetch<Q: Query>(&mut self, query: Q) {
-        client(self).prefetch(query);
-    }
-
-    fn invalidate<Q: Query>(&mut self, query: &Q) {
-        client(self).invalidate(query);
-    }
-
-    fn invalidate_all<Q: Query>(&mut self) {
-        client(self).invalidate_all::<Q>();
-    }
-
-    fn invalidate_where<Q: Query>(&mut self, matches: impl Fn(&Q) -> bool) {
-        client(self).invalidate_where(matches);
     }
 }
 

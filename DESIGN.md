@@ -114,9 +114,8 @@ the compiler checks the key, its fields and its output.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `cx-query` | `Query`, `FetchCtx`, `Client`, options, revisions, the store | anyhow |
-| `cx-query-gpui` | `cx.query`, `cx.fetch`, `cx.prefetch`, `cx.invalidate`, the prelude | cx-query, gpui |
-| `cx-query-http` | HTTP GET and typed JSON decoding for use in a query | ureq, serde |
+| `cx-query` | `Query`, `FetchCtx`, `Client`, options, revisions, the store | anyhow, async-executor, async-io, and optional Tokio support |
+| `cx-query-gpui` | `cx.with_queries`, `cx.query`, `cx.fetch`, the prelude | cx-query, gpui |
 
 The core does not depend on gpui. Fetches run on background threads, and
 gpui's `Context` lives on the main thread and is not `Send`, so the
@@ -124,15 +123,9 @@ gpui's `Context` lives on the main thread and is not `Send`, so the
 gpui also means queries are tested without gpui, and command-line tools
 use the same queries as the app.
 
-An integration is a crate rather than a feature, so gpui's versions and
-the HTTP client's never move cx-query's. The crates share one workspace,
-so the split costs nothing to maintain.
-
-`cx-query-http` provides a shared HTTP client. A JSON query follows the
-client's stale-time and invalidation rules and issues a GET when it needs
-fresh data. The asynchronous HTTP helpers use a blocking pool separate
-from the query executor. Conditional requests using ETags are a future
-extension.
+The GPUI adapter tracks which queries a view reads and redraws it when
+they change. Applications provide their own HTTP client, which can share
+authentication, middleware, and connection pools across reads and writes.
 
 ## The layers
 
@@ -153,7 +146,7 @@ extension.
    of an in-flight key waits for that fetch. A fetch not yet started that
    nobody waits for is skipped; a started fetch runs to its end and its
    output is kept. Fetches run on the client's runtime (by default
-   `Threads`: four threads of its own and a timer); synchronous work
+   `Threads`: four executor workers with async timers); synchronous work
    inside a fetch holds a thread only while it runs, and an await on
    another query holds none. `client.fetching()` counts the entries
    being fetched (TanStack's `isFetching`).
@@ -195,48 +188,12 @@ while it runs.
 
 ## Use
 
-### Read a JSON API
+### Fetch JSON and images
 
-Add `cx-query-http` alongside `cx-query`. Provide one `Http` at startup
-and make the API read a typed query. For a response shaped like
-`{"id":1,"title":"Buy milk"}`:
-
-```rust,ignore
-use cx_query::prelude::*;
-use cx_query_http::Http;
-use serde::Deserialize;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Todo(String);
-
-#[derive(Deserialize)]
-struct TodoData {
-    id: u64,
-    title: String,
-}
-
-impl Query for Todo {
-    type Output = TodoData;
-
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<TodoData> {
-        ctx.try_get::<Http>()?.get_json_async(&self.0).await
-    }
-}
-
-let client = Client::builder().provide(Http::new()).build();
-let todo = cx_query::block_on(client.fetch(Todo(url)))?;
-```
-
-Run the [complete example](crates/cx-query-http/examples/get_json.rs)
-with any HTTP or HTTPS endpoint returning that JSON shape.
-
-```sh
-cargo run -p cx-query-http --example get_json -- "$TODO_API_URL"
-```
-
-In GPUI, pass the configured client to `cx_query_gpui::init(cx, client)`
-once and use `cx.query(Todo(url))` in render. The GET and decoding run on
-a query worker, and requests for the same key share the in-flight fetch.
+The [HTTP example](crates/cx-query/examples/http.rs) provides an existing
+reqwest client to a JSON query and an image query. See
+[HTTP clients and middleware](HTTP.md) for Tokio, authorization, rate
+limits, and generated clients.
 
 ### A query without HTTP
 
@@ -265,7 +222,6 @@ A query can use the same HTTP client and depend on another query.
 
 ```rust,ignore
 use cx_query::prelude::*;
-use cx_query_http::Http;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -277,9 +233,10 @@ impl Query for User {
     type Output = UserData;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<UserData> {
-        ctx.try_get::<Http>()?
-            .get_json_async(&format!("https://api.example.com/users/{}", self.id))
-            .await
+        let response = ctx.try_get::<reqwest::Client>()?
+            .get(format!("https://api.example.com/users/{}", self.id))
+            .send().await?;
+        Ok(response.error_for_status()?.json().await?)
     }
 }
 
@@ -297,9 +254,10 @@ impl Query for Repos {
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Repo>> {
         let user = ctx.query(User { id: self.user }).await?;
-        ctx.try_get::<Http>()?
-            .get_json_async(&format!("https://api.example.com/users/{}/repos", user.login))
-            .await
+        let response = ctx.try_get::<reqwest::Client>()?
+            .get(format!("https://api.example.com/users/{}/repos", user.login))
+            .send().await?;
+        Ok(response.error_for_status()?.json().await?)
     }
 }
 ```
@@ -318,11 +276,11 @@ struct SquareLabel(u64);
 
 impl Render for SquareLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match cx.query(Square(self.0)) {
+        cx.with_queries(|cx| match cx.query(Square(self.0)) {
             Loading => div().child("Loading…"),
             Failed(error) => div().child(format!("Couldn't load: {error}")),
             Ready(result) => div().child((*result).to_string()),
-        }
+        })
     }
 }
 ```
@@ -332,7 +290,7 @@ Set up once, when the app starts:
 ```rust,ignore
 fn main() {
     Application::new().run(|cx| {
-        cx_query_gpui::init(cx, Client::builder().provide(Http::new()).build());
+        cx_query_gpui::init(cx, client);
         cx_query_gpui::on_error(cx, |failure, cx| show_toast(failure, cx));
         // open windows…
     });
@@ -343,14 +301,13 @@ Writes are the app's code; what they change is invalidated after:
 
 ```rust,ignore
 api.post_tweet(text).await?;
-cx.invalidate(&Timeline::Latest);
+cx_query_gpui::client(cx).invalidate(&Timeline::Latest);
 ```
 
 Without gpui, and in tests, the same queries run on a client of their own:
 
 ```rust,ignore
-let client = Client::builder().provide(Http::new()).build();
-let user = cx_query::block_on(client.fetch(User { id: 1 }))?;
+let user = client.fetch(User { id: 1 }).await?;
 ```
 
 ### Before and after in a view
@@ -393,13 +350,15 @@ struct PartsList {
 
 impl Render for PartsList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(folder) = self.folder(cx) else { return div() };
-        let parts = match cx.query(Parts { folder }) {
-            Loading => return loading_rows(8),
-            Failed(e) => return error_state(e),
-            Ready(parts) => parts,
-        };
-        list(parts.iter().map(part_row))
+        cx.with_queries(|cx| {
+            let Some(folder) = self.folder(cx) else { return div() };
+            let parts = match cx.query(Parts { folder }) {
+                Loading => return loading_rows(8),
+                Failed(e) => return error_state(e),
+                Ready(parts) => parts,
+            };
+            list(parts.iter().map(part_row))
+        })
     }
 }
 ```
@@ -635,7 +594,7 @@ what they changed when they finish.
 
 ```rust,ignore
 api.post_tweet(text).await?;
-cx.invalidate(&Timeline::Latest);
+client.invalidate(&Timeline::Latest);
 ```
 
 Writing data touches the app's own state, where there is no single right
@@ -664,11 +623,11 @@ is not reported again.
 Think of a Twitter-like app showing `cx.query(Timeline::Latest)`:
 
 ```rust,ignore
-match cx.query(Timeline::Latest) {
+cx.with_queries(|cx| match cx.query(Timeline::Latest) {
     Loading => spinner(),
     Failed(e) => retry_view(e),     // only while nothing was ever fetched
     Ready(tweets) => list(tweets),  // a failed refresh still shows the last timeline
-}
+})
 ```
 
 When a refresh fails, the user is better served by the timeline fetched
@@ -714,10 +673,10 @@ across threads the same way.
 
 ## Threads and runtimes
 
-`Threads` (the default runtime) is four threads that poll fetches and one
-that keeps timers for retries and intervals. A `Runtime` is anything that
-spawns a boxed future and sleeps, so an app can run fetches on its own
-executor instead.
+`Threads` (the default runtime) uses four `async-executor` workers and
+`async-io` timers for retries and intervals. The `Runtime` trait lets an app
+supply a runtime that spawns boxed futures and sleeps. With the `tokio`
+feature, a Tokio runtime handle implements the trait directly.
 
 - A fetch's synchronous part holds a thread while it runs. Several heavy
   fetches started at once (prefetches at startup that each take tens of
@@ -737,11 +696,12 @@ executor instead.
 
 | Call | Gives |
 |---|---|
-| `cx.query(q)` | `Fetched<Output>` now, in a render; starts the fetch on a miss |
+| `cx.with_queries(render)` | tracks the queries read anywhere in the render |
+| `cx.query(q)` | `Fetched<Output>` now within that scope, starting the fetch on a miss |
 | `cx.fetch(q)` | a `Task` of the output, for listeners and async code |
-| `cx.prefetch(q)` | starts the fetch and keeps the entry |
+| `client.prefetch(q)` | starts the fetch and keeps the entry |
 | `client.peek(&q)` | the output held now, if any; starts nothing (`getQueryData`) |
-| `cx.invalidate(&q)`, `_all`, `_where` | the client's invalidation |
+| `client.invalidate(&q)`, `_all`, `_where` | the client's invalidation |
 
 `Fetched` is `Loading`, `Ready(Data<Output>)` or `Failed(Arc<anyhow::Error>)`.
 `Data` reads as the output (`Deref`); `data.refreshing()` tells a fetch of
@@ -749,8 +709,8 @@ newer data is running and `data.error()` gives a failed refresh's error.
 `cx.query` asks memory only and never blocks a frame. A view uses the
 queries it asked for in its last render, each an observer of its entry
 that notifies the view when what it shows changes; a query the view stops
-asking for is let go at its next render, and all of them when the view is
-released. A frame ends when gpui runs its deferred work.
+asking for is released at the end of the render scope. Cover the whole
+render with `with_queries`, including branches that ask for zero queries.
 `cx_query_gpui::refetch_on_focus(window, cx)` makes a window's activation
 the focus trigger.
 
@@ -760,13 +720,11 @@ The view holds nothing for its queries. gpui-query, an earlier take on
 TanStack Query for gpui, hands a view an `(Entity, Subscription)` pair in
 its constructor and asks the view to keep them in fields; its keys are
 strings, and its fetch function is passed at the call site, next to the
-key. cx-query keeps the view's side to one call in render:
+key. cx-query stores those subscriptions for the view:
 
-- The client keeps, for each view, the queries it asked for in the frame
-  being drawn. A frame opens at the first ask and closes when gpui runs
-  its deferred work.
-- At the view's next render, queries it no longer asks for are let go.
-  When the view is released, all of them are.
+- The adapter keeps the queries each view used in its last render scope.
+  At the end of the next scope it releases queries the view omitted.
+  Releasing the view releases all its queries.
 - An entry notifies the views observing it when what they show changes:
   the output, a refresh starting or ending that a view saw, an error.
   Changes are batched on the main thread.
@@ -779,7 +737,7 @@ key. cx-query keeps the view's side to one call in render:
   use `client.peek(&q)` to take what is listed now without starting
   anything, or `cx.fetch(q)` to wait for it. A `read` in an action would
   start a fetch the user never asked for, and a heavy one at that.
-- `cx.prefetch(q)` starts work early, for example a slow list when the
+- `client.prefetch(q)` starts work early, for example a slow list when the
   app starts, so it is ready when its sheet opens.
 - Data that is refreshing stays `Ready(old)` with `refreshing()` true; the
   list does not empty for a reload that takes seconds.

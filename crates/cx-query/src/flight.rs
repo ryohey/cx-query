@@ -1,21 +1,26 @@
-//! A fetch in flight and the callers waiting on it.
+//! A fetch in flight and the result shared by its callers.
 
-use std::pin::Pin;
+use event_listener::Event;
+use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll, Waker};
 
-pub(crate) type Outcome = Result<(), Arc<anyhow::Error>>;
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub(crate) output: Arc<dyn Any + Send + Sync>,
+    pub(crate) changed: u64,
+}
 
-/// One fetch (or check) of one entry, shared by everyone waiting on it.
+pub(crate) type Outcome = Result<Snapshot, Arc<anyhow::Error>>;
+
 #[derive(Default)]
 pub(crate) struct Flight {
     state: Mutex<State>,
+    finished: Event,
 }
 
 #[derive(Default)]
 struct State {
     outcome: Option<Outcome>,
-    wakers: Vec<Waker>,
     waiters: usize,
     /// Run to the end even when nobody waits (views, prefetches).
     kept: bool,
@@ -30,7 +35,14 @@ impl Flight {
         self.state().kept = true;
     }
 
-    /// Whether anyone still wants the outcome.
+    pub(crate) fn add_waiter(&self) {
+        self.state().waiters += 1;
+    }
+
+    pub(crate) fn remove_waiter(&self) {
+        self.state().waiters -= 1;
+    }
+
     pub(crate) fn wanted(&self) -> bool {
         let state = self.state();
         state.waiters > 0 || state.kept
@@ -41,48 +53,22 @@ impl Flight {
     }
 
     pub(crate) fn finish(&self, outcome: Outcome) {
-        let mut state = self.state();
-        state.outcome = Some(outcome);
-        let wakers = std::mem::take(&mut state.wakers);
-        drop(state);
-        for waker in wakers {
-            waker.wake();
-        }
+        self.state().outcome = Some(outcome);
+        self.finished.notify(usize::MAX);
     }
-}
 
-/// A wait on a flight; dropping every wait of a flight not yet started
-/// skips it.
-pub(crate) struct Wait {
-    flight: Arc<Flight>,
-}
-
-impl Wait {
-    /// Join `flight`; call with the store locked, so it is not skipped
-    /// between its start and this join.
-    pub(crate) fn join(flight: Arc<Flight>) -> Self {
-        flight.state().waiters += 1;
-        Self { flight }
-    }
-}
-
-impl Future for Wait {
-    type Output = Outcome;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
-        let mut state = self.flight.state();
-        match &state.outcome {
-            Some(outcome) => Poll::Ready(outcome.clone()),
-            None => {
-                state.wakers.push(cx.waker().clone());
-                Poll::Pending
+    pub(crate) async fn outcome(&self) -> Outcome {
+        let listener = {
+            let state = self.state();
+            if let Some(outcome) = &state.outcome {
+                return outcome.clone();
             }
-        }
-    }
-}
-
-impl Drop for Wait {
-    fn drop(&mut self) {
-        self.flight.state().waiters -= 1;
+            self.finished.listen()
+        };
+        listener.await;
+        self.state()
+            .outcome
+            .clone()
+            .expect("a finished flight has an outcome")
     }
 }

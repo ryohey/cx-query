@@ -10,6 +10,22 @@ keywords = ["query", "cache", "async", "deduplication"]
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
+async-executor = "1"
+async-io = "2"
+event-listener = "5"
+futures-lite = "2"
+tokio = { version = "1", features = ["rt", "time"], optional = true }
+
+[dev-dependencies]
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "http"
+required-features = ["tokio"]
+test = true

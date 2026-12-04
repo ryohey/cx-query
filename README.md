@@ -20,9 +20,9 @@ runs in a GUI, a command-line tool, or a test.
 
 ## In a GPUI view
 
-Call `cx.query` in render. Views asking for the same query share its
-result and redraw when it changes. See [GPUI setup](#gpui-setup) for
-the dependencies and initialization.
+Call `cx.query` inside a `cx.with_queries` render scope. Views asking
+for the same query share its result and redraw when it changes. See
+[GPUI setup](#gpui-setup) for the dependencies and initialization.
 
 ```rust,ignore
 use cx_query::prelude::*;
@@ -30,11 +30,11 @@ use cx_query_gpui::QueryView;
 use gpui::{ParentElement, div};
 
 // Inside render
-match cx.query(Catalog(self.catalog_id)) {
+cx.with_queries(|cx| match cx.query(Catalog(self.catalog_id)) {
     Loading => div().child("Loading…"),
     Ready(items) => div().child(format!("{} items", items.len())),
     Failed(error) => div().child(format!("Couldn't load: {error}")),
-}
+})
 ```
 
 ## Bring your own data client
@@ -81,72 +81,43 @@ events.
 
 ## Try it
 
-From this repository, fetch a to-do item from a sample JSON API with the
-optional `cx-query-http` helper.
+Run the [HTTP example](crates/cx-query/examples/http.rs) to fetch typed
+JSON from an API and download an image through one shared reqwest client.
 
 ```sh
-cargo run --locked -p cx-query-http --example get_json -- https://jsonplaceholder.typicode.com/todos/1
+cargo run --locked -p cx-query --features tokio --example http -- https://jsonplaceholder.typicode.com/todos/1 https://raw.githubusercontent.com/rust-lang/rust-artwork/master/logo/rust-logo-128x128.png
 ```
 
 ## Use in an application
 
-Add the core and HTTP crates to your application's `Cargo.toml`. These
-Git dependencies require read access to the repository.
+Add `cx-query` to your application's `Cargo.toml`. Enable its `tokio`
+feature to use an existing Tokio runtime with async reqwest.
 
 ```toml
 [dependencies]
-cx-query = { git = "https://github.com/ryohey/cx-query.git" }
-cx-query-http = { git = "https://github.com/ryohey/cx-query.git" }
+cx-query = { git = "https://github.com/ryohey/cx-query.git", features = ["tokio"] }
 anyhow = "1"
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "time"] }
 ```
 
-Put this in `src/main.rs` and run `cargo run`. A query's type and fields
-identify the data it reads. Provide one reusable HTTP client at startup.
+Copy the [runnable example](crates/cx-query/examples/http.rs) into
+`src/main.rs`, or use an application client you already have. With the
+Tokio feature, its runtime handle implements `cx_query::Runtime`.
 
-```rust,no_run
-use cx_query::prelude::*;
-use cx_query_http::Http;
-use serde::Deserialize;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Todo(u64);
-
-#[derive(Deserialize)]
-struct TodoData {
-    title: String,
-}
-
-impl Query for Todo {
-    type Output = TodoData;
-
-    async fn fetch(&self, cx: &FetchCtx) -> anyhow::Result<TodoData> {
-        let url = format!("https://jsonplaceholder.typicode.com/todos/{}", self.0);
-        cx.try_get::<Http>()?.get_json_async(&url).await
-    }
-}
-
-fn main() -> anyhow::Result<()> {
-    let client = Client::builder().provide(Http::new()).build();
-    let todo = cx_query::block_on(client.fetch(Todo(1)))?;
-    println!("{}", todo.title);
-    Ok(())
-}
+```rust,ignore
+let client = Client::builder()
+    .runtime(tokio::runtime::Handle::current())
+    .provide(http)
+    .build();
 ```
 
 Concurrent requests for the same key share the fetch. Sequential calls to
 `Client::fetch` can fetch again with the default stale time of zero. Set
 `StaleTime::After(duration)` on the query when a result can be reused
 without checking for a while.
-
-`get_json_async` runs the blocking HTTP transport on a separate pool.
-For query parameters or headers, use `get_json_with`.
-
-```rust,ignore
-let data: TodoData = ctx.try_get::<Http>()?.get_json_with(url, |request| {
-    request.query("locale", locale).header("X-Request-ID", request_id)
-}).await?;
-```
 
 Include any input that changes the response in the query key.
 
@@ -160,7 +131,6 @@ to inspect the original transport, decoding, or query error.
 | Crate | Use it for |
 | --- | --- |
 | [`cx-query`](crates/cx-query) | The query client, cache, dependency tracking, and runtime |
-| [`cx-query-http`](crates/cx-query-http) | Optional ureq-based JSON GET helper |
 | [`cx-query-gpui`](crates/cx-query-gpui) | Read queries in render and redraw when results change |
 
 ### GPUI setup

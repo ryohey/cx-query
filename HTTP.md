@@ -46,39 +46,23 @@ layer uses that policy. See the [reqwest response API](https://docs.rs/reqwest/l
 ## Use reqwest on Tokio
 
 Provide an existing `reqwest::Client` directly, or provide an app API
-client that wraps it. Async reqwest needs Tokio. Create the query client
-with a `Runtime` adapter so its fetch futures and timers run on your
-Tokio runtime. In a GUI, keep the runtime alive for as long as your query
-client needs it.
+client that wraps it. Enable cx-query's `tokio` feature to pass your
+time-enabled Tokio runtime's handle directly. The runtime must remain
+alive while the query client uses it.
 
 ```rust,ignore
-use cx_query::{BoxFuture, Client, Runtime};
-use std::time::Duration;
+use cx_query::Client;
 use tokio::runtime::Handle;
 
-struct TokioRuntime(Handle);
-
-impl Runtime for TokioRuntime {
-    fn spawn(&self, future: BoxFuture) {
-        self.0.spawn(future);
-    }
-
-    fn sleep(&self, duration: Duration) -> BoxFuture {
-        Box::pin(async move { tokio::time::sleep(duration).await })
-    }
-}
-
 fn query_client<A: Send + Sync + 'static>(handle: Handle, api: A) -> Client {
-    Client::builder()
-        .runtime(TokioRuntime(handle))
-        .provide(api)
-        .build()
+    Client::builder().runtime(handle).provide(api).build()
 }
 ```
 
-Use Tokio's `rt` and `time` features for the adapter. Pass
-`tokio_runtime.handle().clone()` from the application's existing runtime.
-Inside the query, await the provided client's API method in `Query::fetch`.
+Pass `runtime.handle().clone()` from outside Tokio or call `Handle::current()`
+inside it. In `Query::fetch`, await the provided client's API method. See the
+[HTTP example](crates/cx-query/examples/http.rs) for both `Response::json`
+and `Response::bytes`.
 
 ## Use a generated client
 
@@ -94,20 +78,23 @@ Rust `reqwest` and `reqwest-trait` templates support
 `supportMiddleware=true`. Consult the
 [Rust generator options](https://openapi-generator.tech/docs/generators/rust/).
 
-## Use the JSON helper
+## Use a blocking client
 
-`cx-query-http` provides a ureq-based JSON GET helper. For a one-off
-header, configure the request with `get_json_with`.
+Provide a shared `ureq::Agent` when using ureq. Enable ureq's `json`
+feature and offload blocking requests to a blocking pool so they leave
+query workers free to poll other tasks.
 
 ```rust,ignore
-let data: TodoData = ctx.try_get::<cx_query_http::Http>()?
-    .get_json_with(url, |request| request.header("Authorization", authorization))
-    .await?;
+let agent = ctx.try_get::<ureq::Agent>()?.clone();
+let data: TodoData = blocking::unblock(move || {
+    let mut response = agent.get(&url).call()?;
+    response.body_mut().read_json()
+})
+.await?;
 ```
 
-To inspect response metadata with the helper, put your middleware on a
-ureq agent and pass it to `Http::from_agent`. Configure
-`http_status_as_error(false)` so that the middleware can inspect
-non-success responses. The helper still returns a status error after
-the middleware runs. See the
+Put rate-limit handling in ureq's agent middleware. Configure
+`http_status_as_error(false)` when the middleware or caller needs to read
+the status and headers on unsuccessful responses, and check the status
+before decoding a success body. See the
 [ureq middleware API](https://docs.rs/ureq/3.5.2/ureq/middleware/index.html).

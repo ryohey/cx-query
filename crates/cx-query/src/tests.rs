@@ -1,9 +1,11 @@
 use crate::prelude::*;
 use crate::{Cycle, Retry, block_on};
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 /// Fetches counted by query.
@@ -425,4 +427,209 @@ fn missing_handles_and_panics_finish_the_fetch() {
     );
     assert!(next.is_ok());
     assert_eq!(observer.fetching(), 0);
+}
+
+#[test]
+fn eviction_leaves_a_completed_flights_result_available_to_its_waiter() {
+    let counts = Counts::default();
+    let client = Client::builder().provide(counts).capacity(0).build();
+    let mut fetch = std::pin::pin!(client.fetch(Slow(21)));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(fetch.as_mut().poll(&mut cx).is_pending());
+    until("the fetch has populated the cache", || {
+        client.peek(&Slow(21)).is_some()
+    });
+    client.prefetch(Slow(7));
+    assert!(client.peek(&Slow(21)).is_none());
+    assert_eq!(*block_on(fetch).unwrap(), 42);
+}
+
+#[test]
+fn invalidation_predicates_can_read_the_client() {
+    let client = client(&Counts::default());
+    block_on(client.fetch(Slow(1))).unwrap();
+    let (done, completed) = mpsc::channel();
+    std::thread::spawn(move || {
+        client.invalidate_where(|key: &Slow| client.peek(key).is_some());
+        done.send(()).unwrap();
+    });
+    completed.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ChangingChild;
+
+impl Query for ChangingChild {
+    type Output = usize;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+        let counter = ctx.try_get::<AtomicUsize>()?;
+        let value = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        anyhow::ensure!(value <= 10, "stop a runaway regression");
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Parent;
+
+impl Query for Parent {
+    type Output = usize;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+        Ok(*ctx.query(ChangingChild).await?)
+    }
+}
+
+#[test]
+fn a_parent_does_not_refetch_for_a_child_update_it_already_read() {
+    let client = Client::builder()
+        .provide(AtomicUsize::new(0))
+        .defaults(Options {
+            retry: Some(Retry::NEVER),
+            ..Options::INHERIT
+        })
+        .build();
+    let _observer = client.observe(&Parent, || {});
+    until("the parent has its first output", || {
+        client.peek(&Parent).as_deref() == Some(&1)
+    });
+    client.invalidate(&Parent);
+    until("the invalidation settles", || client.fetching() == 0);
+    assert_eq!(client.peek(&Parent).as_deref(), Some(&2));
+}
+
+struct ParentGate {
+    executions: AtomicUsize,
+    read: async_channel::Sender<()>,
+    finish: async_channel::Receiver<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PausedParent;
+
+impl Query for PausedParent {
+    type Output = usize;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+        let value = ctx.query(ChangingChild).await?;
+        let gate = ctx.try_get::<ParentGate>()?;
+        if gate.executions.fetch_add(1, Ordering::SeqCst) == 1 {
+            gate.read.send(()).await?;
+            gate.finish.recv().await?;
+        }
+        Ok(*value)
+    }
+}
+
+#[test]
+fn an_in_flight_parent_checks_a_child_invalidated_after_it_read_it() {
+    let (read, child_read) = async_channel::bounded(1);
+    let (finish, may_finish) = async_channel::bounded(1);
+    let client = Client::builder()
+        .provide(AtomicUsize::new(0))
+        .provide(ParentGate {
+            executions: AtomicUsize::new(0),
+            read,
+            finish: may_finish,
+        })
+        .defaults(Options {
+            retry: Some(Retry::NEVER),
+            stale_time: Some(StaleTime::Never),
+            ..Options::INHERIT
+        })
+        .build();
+    let _observer = client.observe(&PausedParent, || {});
+    until("the parent has its first output", || {
+        client.peek(&PausedParent).as_deref() == Some(&1)
+    });
+    client.invalidate(&PausedParent);
+    until("the parent has read the cached child", || {
+        child_read.try_recv().is_ok()
+    });
+    client.invalidate(&ChangingChild);
+    finish.try_send(()).unwrap();
+    until("the invalidation settles", || client.fetching() == 0);
+    assert_eq!(client.peek(&PausedParent).as_deref(), Some(&2));
+}
+
+struct DependencyGates {
+    dropped_child_wait: async_channel::Sender<()>,
+    child_may_query_parent: async_channel::Receiver<()>,
+    child_polled_parent: async_channel::Sender<()>,
+    parent_may_finish: async_channel::Receiver<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum GateQuery {
+    Parent,
+    Child,
+}
+
+impl Query for GateQuery {
+    type Output = u32;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u32> {
+        let gates = ctx.try_get::<DependencyGates>()?;
+        match self {
+            Self::Parent => {
+                let mut child = Box::pin(ctx.query(Self::Child));
+                poll_fn(|cx| {
+                    assert!(child.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                drop(child);
+                gates.dropped_child_wait.send(()).await?;
+                gates.parent_may_finish.recv().await?;
+                Ok(41)
+            }
+            Self::Child => {
+                gates.child_may_query_parent.recv().await?;
+                let mut parent = std::pin::pin!(ctx.query(Self::Parent));
+                let first_poll = poll_fn(|cx| Poll::Ready(parent.as_mut().poll(cx))).await;
+                gates.child_polled_parent.send(()).await?;
+                let value = match first_poll {
+                    Poll::Ready(value) => value?,
+                    Poll::Pending => parent.await?,
+                };
+                Ok(*value + 1)
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dropped_dependency_wait_is_not_a_cycle() {
+    let (dropped_child_wait, dropped) = async_channel::bounded(1);
+    let (query_parent, child_may_query_parent) = async_channel::bounded(1);
+    let (child_polled_parent, polled_parent) = async_channel::bounded(1);
+    let (finish_parent, parent_may_finish) = async_channel::bounded(1);
+    let client = Client::builder()
+        .defaults(Options {
+            retry: Some(Retry::NEVER),
+            ..Options::INHERIT
+        })
+        .provide(DependencyGates {
+            dropped_child_wait,
+            child_may_query_parent,
+            child_polled_parent,
+            parent_may_finish,
+        })
+        .build();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut child = std::pin::pin!(client.fetch(GateQuery::Child));
+    let mut parent = std::pin::pin!(client.fetch(GateQuery::Parent));
+    assert!(child.as_mut().poll(&mut cx).is_pending());
+    assert!(parent.as_mut().poll(&mut cx).is_pending());
+    until("the parent drops its wait on the child", || {
+        dropped.try_recv().is_ok()
+    });
+    query_parent.try_send(()).unwrap();
+    until("the child polls its wait on the parent", || {
+        polled_parent.try_recv().is_ok()
+    });
+    finish_parent.try_send(()).unwrap();
+    assert_eq!(*block_on(parent).unwrap(), 41);
+    assert_eq!(*block_on(child).unwrap(), 42);
 }

@@ -3,7 +3,7 @@
 
 use crate::ctx::{FetchCtx, Reads};
 use crate::fetched::{Data, Fetched};
-use crate::flight::{Flight, Wait};
+use crate::flight::{Flight, Outcome, Snapshot};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
 use crate::runtime::{BoxFuture, Runtime, Threads};
 use crate::{MissingDependency, Query, Revision};
@@ -131,7 +131,7 @@ struct Store {
     next_id: u64,
     next_observer: u64,
     /// The entries an in-flight fetch waits on.
-    waits: HashMap<Id, Vec<Id>>,
+    waits: HashMap<Id, Vec<(Id, Arc<Flight>)>>,
     swept: Option<Instant>,
     weight: u64,
 }
@@ -143,25 +143,21 @@ struct Entry {
     run: fn(Arc<Inner>, Id, Arc<Flight>) -> BoxFuture,
     unindex: fn(&mut Store, &(dyn Any + Send + Sync)),
     options: Resolved,
-    /// `Arc<Q::Output>`.
-    output: Option<Box<dyn Any + Send + Sync>>,
+    output: Option<Snapshot>,
     weight: u64,
     /// The last fetch's error, until one succeeds.
     error: Option<Arc<anyhow::Error>>,
     failed: bool,
-    /// Counts the outputs that differed from the one before.
-    changed: u64,
     /// When the output was last fetched or found still current.
     checked_at: Option<Instant>,
     /// Invalidated, or read from a source that moved.
     stale: bool,
-    /// The fetch named its sources, so a check can read them again.
-    verifiable: bool,
+    /// Sources read by the fetch. An empty list means the query must fetch again.
     sources: Vec<(Revision, u64)>,
     deps: Vec<(Id, u64)>,
     dependents: HashSet<Id>,
     flight: Option<Arc<Flight>>,
-    /// Marked stale while in flight: checked again after.
+    /// Explicitly invalidated while in flight, or committed with outdated reads.
     again: bool,
     /// A view saw it refreshing, so it hears when the refresh ends.
     refresh_seen: bool,
@@ -182,10 +178,8 @@ impl Entry {
             weight: 0,
             error: None,
             failed: false,
-            changed: 0,
             checked_at: None,
             stale: false,
-            verifiable: false,
             sources: Vec::new(),
             deps: Vec::new(),
             dependents: HashSet::new(),
@@ -199,10 +193,16 @@ impl Entry {
     }
 
     fn output<Q: Query>(&self) -> Option<Arc<Q::Output>> {
-        self.output
-            .as_ref()?
-            .downcast_ref::<Arc<Q::Output>>()
-            .cloned()
+        self.output.as_ref()?.output.clone().downcast().ok()
+    }
+
+    fn has_current_version(&self, changed: u64) -> bool {
+        !self.stale
+            && !self.again
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|value| value.changed == changed)
     }
 
     /// Whether a trigger checks it.
@@ -277,17 +277,14 @@ fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFut
 async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
     let (query, check, retry) = {
         let mut store = inner.lock();
-        let Some(entry) = store.entries.get_mut(&id) else {
-            drop(store);
-            flight.finish(Ok(()));
-            return;
-        };
+        let entry = store
+            .entries
+            .get_mut(&id)
+            .expect("an in-flight entry exists");
         if !flight.wanted() {
             // Nobody waits for it any more: skip it, and leave it stale.
             entry.flight = None;
             entry.stale = true;
-            drop(store);
-            flight.finish(Ok(()));
             return;
         }
         let query = entry
@@ -295,14 +292,14 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
             .downcast_ref::<Q>()
             .expect("an entry holds its query")
             .clone();
-        let check = (entry.output.is_some() && entry.verifiable)
+        let check = (entry.output.is_some() && !entry.sources.is_empty())
             .then(|| (entry.sources.clone(), entry.deps.clone()));
         (query, check, entry.options.retry)
     };
     if let Some((sources, deps)) = check
-        && inner.still_current(id, &sources, &deps).await
+        && inner.refresh_dependencies(id, &sources, &deps).await
+        && inner.settle_current(id, &flight, &sources, &deps)
     {
-        inner.settle_current(id, &flight);
         return;
     }
     let mut attempt = 0;
@@ -330,7 +327,6 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
                     inner.fail(id, &flight, error);
                     return;
                 }
-                inner.lock().waits.remove(&id);
                 inner.runtime.sleep(retry.delay(attempt)).await;
                 attempt += 1;
             }
@@ -362,19 +358,11 @@ impl Inner {
         id
     }
 
-    fn ids<Q: Query>(store: &Store, matches: impl Fn(&Q) -> bool) -> Vec<Id> {
+    fn index<Q: Query>(store: &Store) -> Option<&HashMap<Q, Id>> {
         store
             .index
             .get(&TypeId::of::<Q>())
             .and_then(|index| index.downcast_ref::<HashMap<Q, Id>>())
-            .map(|index| {
-                index
-                    .iter()
-                    .filter(|(query, _)| matches(query))
-                    .map(|(_, id)| *id)
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// The entry's flight, started if none runs.
@@ -399,13 +387,7 @@ impl Inner {
     }
 
     /// Wait on `id`'s flight, from the fetch of `from`.
-    fn join(
-        self: &Arc<Self>,
-        store: &mut Store,
-        from: Option<Id>,
-        id: Id,
-        kept: bool,
-    ) -> anyhow::Result<Wait> {
+    fn join(self: &Arc<Self>, store: &mut Store, from: Option<Id>, id: Id) -> anyhow::Result<Wait> {
         if let Some(from) = from {
             let path = if from == id {
                 Some(vec![id])
@@ -418,11 +400,21 @@ impl Inner {
                 return Err(anyhow::Error::new(Cycle { chain }));
             }
         }
-        let flight = self.begin(store, id, kept);
+        let flight = self.begin(store, id, false);
         if let Some(from) = from {
-            store.waits.entry(from).or_default().push(id);
+            store
+                .waits
+                .entry(from)
+                .or_default()
+                .push((id, flight.clone()));
         }
-        Ok(Wait::join(flight))
+        flight.add_waiter();
+        Ok(Wait {
+            inner: self.clone(),
+            from,
+            to: id,
+            flight,
+        })
     }
 
     /// The output of `query`, fetched when stale; `from` is the fetch that
@@ -442,25 +434,27 @@ impl Inner {
             if !entry.is_stale(now)
                 && let Some(output) = entry.output::<Q>()
             {
-                return Ok((output, id, entry.changed));
+                return Ok((
+                    output,
+                    id,
+                    entry.output.as_ref().expect("has output").changed,
+                ));
             }
-            (id, self.join(&mut store, from, id, false)?)
+            (id, self.join(&mut store, from, id)?)
         };
-        let outcome = wait.await;
-        outcome.map_err(|error| anyhow::Error::new(Shared(error)))?;
-        let store = self.lock();
-        let entry = store
-            .entries
-            .get(&id)
-            .ok_or_else(|| anyhow::anyhow!("{query:?} was dropped"))?;
-        let output = entry
-            .output::<Q>()
-            .ok_or_else(|| anyhow::anyhow!("{query:?} has no output"))?;
-        Ok((output, id, entry.changed))
+        let snapshot = wait
+            .outcome()
+            .await
+            .map_err(|error| anyhow::Error::new(Shared(error)))?;
+        let output = snapshot
+            .output
+            .downcast()
+            .expect("a flight holds its query's output");
+        Ok((output, id, snapshot.changed))
     }
 
     /// Whether the entry's sources and dependencies are as it read them.
-    async fn still_current(
+    async fn refresh_dependencies(
         self: &Arc<Self>,
         id: Id,
         sources: &[(Revision, u64)],
@@ -479,21 +473,21 @@ impl Inner {
                     return false;
                 };
                 if !entry.is_stale(Instant::now()) {
-                    if entry.changed != changed {
+                    if !entry.has_current_version(changed) {
                         return false;
                     }
                     continue;
                 }
-                match self.join(&mut store, Some(id), dep, false) {
+                match self.join(&mut store, Some(id), dep) {
                     Ok(wait) => wait,
                     Err(_) => return false,
                 }
             };
-            if wait.await.is_err() {
-                return false;
-            }
-            let store = self.lock();
-            if store.entries.get(&dep).is_none_or(|e| e.changed != changed) {
+            if !wait
+                .outcome()
+                .await
+                .is_ok_and(|value| value.changed == changed)
+            {
                 return false;
             }
         }
@@ -502,7 +496,6 @@ impl Inner {
 
     /// End a flight; the observers to notify.
     fn land(self: &Arc<Self>, store: &mut Store, id: Id, changed: bool) -> Vec<Notify> {
-        store.waits.remove(&id);
         let Some(entry) = store.entries.get_mut(&id) else {
             return Vec::new();
         };
@@ -524,16 +517,40 @@ impl Inner {
     }
 
     /// The entry checked and found current.
-    fn settle_current(self: &Arc<Self>, id: Id, flight: &Flight) {
-        let notify = {
+    fn settle_current(
+        self: &Arc<Self>,
+        id: Id,
+        flight: &Flight,
+        sources: &[(Revision, u64)],
+        deps: &[(Id, u64)],
+    ) -> bool {
+        if sources
+            .iter()
+            .any(|(source, stamp)| source.read() != *stamp)
+        {
+            return false;
+        }
+        let (snapshot, notify) = {
             let mut store = self.lock();
-            if let Some(entry) = store.entries.get_mut(&id) {
-                entry.checked_at = Some(Instant::now());
+            if !deps.iter().all(|(dep, changed)| {
+                store
+                    .entries
+                    .get(dep)
+                    .is_some_and(|entry| entry.has_current_version(*changed))
+            }) {
+                return false;
             }
-            self.land(&mut store, id, false)
+            let entry = store
+                .entries
+                .get_mut(&id)
+                .expect("an in-flight entry exists");
+            entry.checked_at = Some(Instant::now());
+            let snapshot = entry.output.clone().expect("a checked entry has an output");
+            (snapshot, self.land(&mut store, id, false))
         };
-        flight.finish(Ok(()));
+        flight.finish(Ok(snapshot));
         notify.iter().for_each(|f| f());
+        true
     }
 
     fn commit<Q: Query>(
@@ -547,27 +564,32 @@ impl Inner {
             .sources
             .iter()
             .any(|(source, stamp)| source.read() != *stamp);
-        let notify = {
+        let (snapshot, notify) = {
             let mut store = self.lock();
-            let Some(entry) = store.entries.get_mut(&id) else {
-                drop(store);
-                flight.finish(Ok(()));
-                return;
-            };
+            let entry = store
+                .entries
+                .get_mut(&id)
+                .expect("an in-flight entry exists");
             let same = entry
                 .output::<Q>()
                 .is_some_and(|old| Q::same(&old, &output));
             let (old_weight, mut new_weight) = (entry.weight, entry.weight);
             if !same {
                 new_weight = Q::weight(&output);
-                entry.output = Some(Box::new(Arc::new(output)));
+                let changed = entry.output.as_ref().map_or(1, |value| value.changed + 1);
+                entry.output = Some(Snapshot {
+                    output: Arc::new(output),
+                    changed,
+                });
                 entry.weight = new_weight;
-                entry.changed += 1;
             }
+            let snapshot = entry
+                .output
+                .clone()
+                .expect("a committed entry has an output");
             let had_error = entry.error.take().is_some();
             entry.failed = false;
             entry.checked_at = Some(Instant::now());
-            entry.verifiable = !reads.sources.is_empty();
             entry.sources = reads.sources;
             let old_deps = std::mem::replace(&mut entry.deps, reads.deps.clone());
             store.weight = store.weight - old_weight + new_weight;
@@ -581,7 +603,7 @@ impl Inner {
                 match store.entries.get_mut(&dep) {
                     Some(dep) => {
                         dep.dependents.insert(id);
-                        dep_moved |= dep.changed != changed;
+                        dep_moved |= !dep.has_current_version(changed);
                     }
                     None => dep_moved = true,
                 }
@@ -594,9 +616,9 @@ impl Inner {
                 let dependents: Vec<Id> = store.entries[&id].dependents.iter().copied().collect();
                 notify.extend(self.mark(&mut store, dependents));
             }
-            notify
+            (snapshot, notify)
         };
-        flight.finish(Ok(()));
+        flight.finish(Ok(snapshot));
         notify.iter().for_each(|f| f());
     }
 
@@ -645,15 +667,26 @@ impl Inner {
                 continue;
             };
             todo.extend(entry.dependents.iter().copied());
-            entry.stale = true;
+            // A running fetch checks the dependency versions it actually read.
             if entry.flight.is_some() {
-                entry.again = true;
-            } else if !entry.observers.is_empty() {
+                continue;
+            }
+            entry.stale = true;
+            if !entry.observers.is_empty() {
                 notify.extend(entry.observers.values().cloned());
                 self.begin(store, id, true);
             }
         }
         notify
+    }
+
+    fn invalidate(self: &Arc<Self>, store: &mut Store, ids: Vec<Id>) -> Vec<Notify> {
+        for id in &ids {
+            if let Some(entry) = store.entries.get_mut(id) {
+                entry.again |= entry.flight.is_some();
+            }
+        }
+        self.mark(store, ids)
     }
 
     /// Drop the entries past their gc time, then the least recently used
@@ -757,7 +790,14 @@ fn path(store: &Store, start: Id, goal: Id) -> Option<Vec<Id>> {
         if !seen.insert(id) {
             continue;
         }
-        for &next in store.waits.get(&id).into_iter().flatten() {
+        for &(next, ref waited) in store.waits.get(&id).into_iter().flatten() {
+            let active = store
+                .entries
+                .get(&next)
+                .and_then(|entry| entry.flight.as_ref());
+            if !active.is_some_and(|flight| Arc::ptr_eq(flight, waited)) {
+                continue;
+            }
             let mut trail = trail.clone();
             trail.push(next);
             if next == goal {
@@ -769,6 +809,40 @@ fn path(store: &Store, start: Id, goal: Id) -> Option<Vec<Id>> {
         }
     }
     None
+}
+
+/// One caller's interest in a flight and, for a dependency, its wait edge.
+struct Wait {
+    inner: Arc<Inner>,
+    from: Option<Id>,
+    to: Id,
+    flight: Arc<Flight>,
+}
+
+impl Wait {
+    async fn outcome(self) -> Outcome {
+        self.flight.outcome().await
+    }
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        self.flight.remove_waiter();
+        let Some(from) = self.from else { return };
+        let mut store = self.inner.lock();
+        let edges = store
+            .waits
+            .get_mut(&from)
+            .expect("a dependency wait has an edge");
+        let index = edges
+            .iter()
+            .position(|(to, flight)| *to == self.to && Arc::ptr_eq(flight, &self.flight))
+            .expect("the wait's edge is registered");
+        edges.swap_remove(index);
+        if edges.is_empty() {
+            store.waits.remove(&from);
+        }
+    }
 }
 
 /// A view's interest in one entry: while it lives the entry is in use and
@@ -860,12 +934,8 @@ impl Client {
     /// `getQueryData`).
     pub fn peek<Q: Query>(&self, query: &Q) -> Option<Arc<Q::Output>> {
         let store = self.inner.lock();
-        let id = *store
-            .index
-            .get(&TypeId::of::<Q>())?
-            .downcast_ref::<HashMap<Q, Id>>()?
-            .get(query)?;
-        store.entries.get(&id)?.output::<Q>()
+        let id = Inner::index::<Q>(&store)?.get(query)?;
+        store.entries.get(id)?.output::<Q>()
     }
 
     /// Use `query` until the observer drops: a stale entry is checked now
@@ -909,22 +979,48 @@ impl Client {
 
     /// Mark `query` stale.
     pub fn invalidate<Q: Query>(&self, query: &Q) {
-        self.invalidate_where(|q: &Q| q == query);
+        self.invalidate_ids(|store| {
+            Inner::index::<Q>(store)
+                .and_then(|index| index.get(query).copied())
+                .into_iter()
+                .collect()
+        });
     }
 
     /// Mark every query of type `Q` stale.
     pub fn invalidate_all<Q: Query>(&self) {
-        self.invalidate_where(|_: &Q| true);
+        self.invalidate_ids(|store| {
+            Inner::index::<Q>(store)
+                .into_iter()
+                .flat_map(|index| index.values().copied())
+                .collect()
+        });
     }
 
     /// Mark the queries of type `Q` that match stale: the ones in use and
     /// what depends on them are checked now, the others when next asked
-    /// for.
+    /// for. The predicate runs outside the cache lock on a snapshot of keys.
     pub fn invalidate_where<Q: Query>(&self, matches: impl Fn(&Q) -> bool) {
+        let keys: Vec<_> = {
+            let store = self.inner.lock();
+            Inner::index::<Q>(&store)
+                .into_iter()
+                .flat_map(|index| index.iter().map(|(query, &id)| (query.clone(), id)))
+                .collect()
+        };
+        let ids = keys
+            .into_iter()
+            .filter(|(query, _)| matches(query))
+            .map(|(_, id)| id)
+            .collect();
+        self.invalidate_ids(|_| ids);
+    }
+
+    fn invalidate_ids(&self, select: impl FnOnce(&Store) -> Vec<Id>) {
         let notify = {
             let mut store = self.inner.lock();
-            let ids = Inner::ids(&store, matches);
-            self.inner.mark(&mut store, ids)
+            let ids = select(&store);
+            self.inner.invalidate(&mut store, ids)
         };
         notify.iter().for_each(|f| f());
     }

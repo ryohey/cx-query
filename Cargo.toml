@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cx-query", "crates/cx-query-gpui", "crates/cx-query-http"]
+members = ["crates/cx-query", "crates/cx-query-gpui"]
 
 [workspace.package]
 edition = "2024"
