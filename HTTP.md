@@ -64,6 +64,29 @@ inside it. In `Query::fetch`, await the provided client's API method. See the
 [HTTP example](crates/cx-query/examples/http.rs) for both `Response::json`
 and `Response::bytes`.
 
+## Use reqwest in the browser
+
+Build for `wasm32-unknown-unknown` and use the default browser runtime.
+Enable reqwest's `json` feature and provide a shared `reqwest::Client`
+with `Client::builder().provide(http)`. Use `Browser::run_local` around
+the browser request and decoding, returning the owned model to the query.
+For binary responses, return the result of `Response::bytes`.
+
+```rust,ignore
+use cx_query::Browser;
+
+// Inside Query::fetch or InfiniteQuery::fetch_page
+let http = ctx.try_get::<reqwest::Client>()?.clone();
+let data: TodoData = Browser::run_local(async move {
+    let response = http.get(url).send().await?.error_for_status()?;
+    Ok(response.json().await?)
+}).await?;
+```
+
+Browser requests use Fetch and follow the browser's origin policy.
+With GPUI Web, `WebPlatform::fetch_http_client()` is another client you
+can provide to queries. It exposes a `Send` future for browser requests.
+
 ## Use a generated client
 
 Provide the generated API client or wrap its endpoint methods in an

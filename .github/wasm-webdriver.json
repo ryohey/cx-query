@@ -1,0 +1,8 @@
+{
+  "goog:chromeOptions": {
+    "args": ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+  },
+  "ms:edgeOptions": {
+    "args": ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+  }
+}

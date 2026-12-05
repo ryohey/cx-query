@@ -5,7 +5,7 @@ use crate::ctx::{FetchCtx, Reads};
 use crate::fetched::{Data, FetchError, Fetched};
 use crate::flight::{FetchKind, Flight, Outcome, Snapshot};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
-use crate::runtime::{BoxFuture, Runtime, Threads};
+use crate::runtime::{BoxFuture, Runtime, default_runtime};
 use crate::{
     Infinite, InfiniteData, InfiniteQuery, MissingDependency, NextPageResult, Query, Revision,
 };
@@ -17,7 +17,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use std::time::Instant;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use web_time::Instant;
 
 /// Queries' entries and the fetches that fill them. Clones share them.
 #[derive(Clone)]
@@ -1358,7 +1362,7 @@ impl ClientBuilder {
         Client {
             inner: Arc::new(Inner {
                 store: Mutex::default(),
-                runtime: self.runtime.unwrap_or_else(|| Arc::new(Threads::default())),
+                runtime: self.runtime.unwrap_or_else(default_runtime),
                 handles: self.handles,
                 defaults: self.defaults,
                 capacity: self.capacity,

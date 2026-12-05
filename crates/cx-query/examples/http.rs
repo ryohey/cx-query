@@ -1,3 +1,6 @@
+#![cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), no_main)]
+#![cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+
 use bytes::Bytes;
 use cx_query::prelude::*;
 use serde::Deserialize;

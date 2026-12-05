@@ -35,3 +35,29 @@ jobs:
         env:
           RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
         run: cargo doc --locked --workspace --all-features --no-deps
+
+  wasm:
+    name: Test (browser WASM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      WASM_BINDGEN_TEST_WEBDRIVER_JSON: ${{ github.workspace }}/.github/wasm-webdriver.json
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install the Rust target and matching wasm-bindgen runner
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version="$(awk -F '"' '/^name = "wasm-bindgen"$/{getline; print $2; exit}' Cargo.lock)"
+          archive="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          curl --fail --location --silent --show-error "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/${archive}.tar.gz" -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Test with headless Chrome
+        run: |
+          export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
+          cargo test --locked --all-features --target wasm32-unknown-unknown -p cx-query -p cx-query-gpui --test browser

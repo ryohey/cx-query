@@ -228,11 +228,30 @@ query client you configured at startup.
 
 See [the design notes](DESIGN.md) for cache policy, the reasoning behind
 typed keys, and lessons from moving a desktop app's catalogs onto queries.
-For loading images, see [peko](https://github.com/ryohey/peko).
+For loading images on desktop, see [peko](https://github.com/ryohey/peko).
+
+## Browser (WASM)
+
+Both crates support `wasm32-unknown-unknown`. On this target,
+`Client::builder().build()` uses the browser event loop and timers.
+Use `Browser::run_local` for browser Fetch futures and other
+JavaScript futures that need to stay on that event loop. See the
+[browser HTTP example](HTTP.md#use-reqwest-in-the-browser).
+
+For GPUI, start your app with the browser platform from the matching
+`gpui-pre-web` release. The same `init`, `cx.query`, and pagination
+methods work in a browser view. The
+[GPUI Kit WebAssembly guide](https://gpui-kit.com/docs/webassembly/)
+shows how to start and host a GPUI web app.
+
+The `Threads` runtime, `block_on`, Tokio adapter, and file and folder
+revisions are native APIs. On the web, await fetches and use
+`invalidate` when your data source changes.
 
 ## Development
 
-Linux is the primary CI platform. CI also tests the workspace on Windows.
+Linux is the primary CI platform. CI also tests the workspace on Windows
+and runs WASM tests in headless Chrome.
 See [Contributing](CONTRIBUTING.md) for local checks and
 [GitHub Actions](https://github.com/ryohey/cx-query/actions) for CI runs.
 

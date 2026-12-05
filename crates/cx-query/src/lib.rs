@@ -16,6 +16,7 @@
 //! }
 //!
 //! let client = Client::builder().build();
+//! # #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 //! assert_eq!(*cx_query::block_on(client.fetch(Square(3))).unwrap(), 9);
 //! ```
 //!
@@ -42,7 +43,11 @@ pub use fetched::{Data, Fetched};
 pub use infinite::{Infinite, InfiniteData, InfiniteQuery, NextPageResult};
 pub use options::{GcTime, Interval, Options, Retry, StaleTime};
 pub use revision::Revision;
-pub use runtime::{BoxFuture, Runtime, Threads, block_on};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use runtime::Browser;
+pub use runtime::{BoxFuture, Runtime};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use runtime::{Threads, block_on};
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -82,8 +87,8 @@ pub mod prelude {
     };
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
 mod pagination_tests;
