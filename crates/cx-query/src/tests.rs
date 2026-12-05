@@ -8,6 +8,62 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ResetSource;
+
+struct ResetGate {
+    attempts: AtomicUsize,
+    first_started: async_channel::Sender<()>,
+    first_may_finish: async_channel::Receiver<()>,
+}
+
+impl Query for ResetSource {
+    type Output = usize;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+        let gate = ctx.try_get::<ResetGate>()?;
+        let attempt = gate.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if attempt == 1 {
+            gate.first_started.try_send(())?;
+            gate.first_may_finish.recv().await?;
+        }
+        Ok(attempt)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FirstDependent;
+
+impl Query for FirstDependent {
+    type Output = usize;
+
+    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+        Ok(*ctx.query(ResetSource).await?)
+    }
+}
+
+#[test]
+fn resetting_a_dependency_restarts_its_observed_first_reader() {
+    let (first_started, started) = async_channel::bounded(1);
+    let (finish, first_may_finish) = async_channel::bounded(1);
+    let client = Client::builder()
+        .provide(ResetGate {
+            attempts: AtomicUsize::new(0),
+            first_started,
+            first_may_finish,
+        })
+        .build();
+    let _observer = client.observe(&FirstDependent, || {});
+    until("the parent is waiting on its first read", || {
+        started.try_recv().is_ok()
+    });
+    client.reset(&ResetSource);
+    until("the parent reads the replacement result", || {
+        client.peek(&FirstDependent).as_deref() == Some(&2)
+    });
+    finish.try_send(()).unwrap();
+}
+
 /// Fetches counted by query.
 #[derive(Clone, Default)]
 struct Counts(Arc<Mutex<HashMap<String, usize>>>);

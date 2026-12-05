@@ -61,7 +61,12 @@ impl FetchCtx {
     /// does not retry: the query that failed retries itself.
     pub async fn query<Q: Query>(&self, query: Q) -> anyhow::Result<Arc<Q::Output>> {
         let described = format!("{query:?}");
-        match self.inner.clone().fetch_from(query, Some(self.id)).await {
+        match self
+            .inner
+            .clone()
+            .fetch_from(query, Some((self.id, self.flight.clone())))
+            .await
+        {
             Ok((output, id, changed)) => {
                 self.reads().deps.push((id, changed));
                 Ok(output)

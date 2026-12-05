@@ -2,7 +2,7 @@
 
 use crate::ctx::Reads;
 use crate::flight::FetchKind;
-use crate::{Data, FetchCtx, Options, Query};
+use crate::{Data, FetchCtx, Options, Query, QueryReset};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::num::NonZeroUsize;
@@ -46,6 +46,28 @@ pub trait InfiniteQuery: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Infinite<Q>(pub Q);
 
+/// What a request for the next page did.
+pub enum NextPageResult<T> {
+    /// The list was empty, so the request loaded its first page.
+    Loaded(Arc<T>),
+    /// The request appended a page or joined the same append.
+    Appended(Arc<T>),
+    /// The request refreshed stale pages or joined an in-flight refresh.
+    Refreshed(Arc<T>),
+    /// The list had no next page.
+    End(Arc<T>),
+}
+
+impl<T> NextPageResult<T> {
+    pub fn data(&self) -> &Arc<T> {
+        match self {
+            Self::Loaded(data) | Self::Appended(data) | Self::Refreshed(data) | Self::End(data) => {
+                data
+            }
+        }
+    }
+}
+
 /// Loaded pages and the parameters that fetched them.
 pub struct InfiniteData<Page, Param> {
     pages: Vec<Arc<LoadedPage<Page, Param>>>,
@@ -56,6 +78,11 @@ struct LoadedPage<Page, Param> {
     data: Page,
     param: Param,
     reads: Reads,
+}
+
+struct Progress<Page, Param> {
+    data: InfiniteData<Page, Param>,
+    remaining: usize,
 }
 
 impl<Page, Param> InfiniteData<Page, Param> {
@@ -90,45 +117,57 @@ impl<Q: InfiniteQuery> Query for Infinite<Q> {
     type Output = InfiniteData<Q::Page, Q::PageParam>;
 
     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
-        let previous = ctx.inner.previous::<Self>(ctx.id);
-        let (mut data, count) = match (ctx.flight.kind, previous) {
-            (FetchKind::NextPage, Some(previous)) => (
-                InfiniteData {
-                    pages: previous.pages.clone(),
-                    next: previous.next.clone(),
-                },
-                1,
-            ),
-            (_, previous) => {
-                let first = previous
-                    .as_ref()
-                    .and_then(|data| data.pages.first())
-                    .map_or_else(|| self.0.initial_page_param(), |page| page.param.clone());
-                let count = previous.as_ref().map_or(1, |data| data.pages.len());
-                (
-                    InfiniteData {
-                        pages: Vec::new(),
-                        next: Some(first),
+        let mut progress = ctx.flight.take_retry_state().unwrap_or_else(|| {
+            let previous = ctx.inner.previous::<Self>(ctx.id, &ctx.flight);
+            if ctx.flight.kind == FetchKind::NextPage
+                && let Some(previous) = &previous
+            {
+                return Progress {
+                    data: InfiniteData {
+                        pages: previous.pages.clone(),
+                        next: previous.next.clone(),
                     },
-                    count,
-                )
+                    remaining: 1,
+                };
             }
-        };
-        for _ in 0..count {
-            let Some(param) = data.next.take() else { break };
+            let first = previous
+                .as_ref()
+                .and_then(|data| data.pages.first())
+                .map_or_else(|| self.0.initial_page_param(), |page| page.param.clone());
+            Progress {
+                data: InfiniteData {
+                    pages: Vec::new(),
+                    next: Some(first),
+                },
+                remaining: previous.as_ref().map_or(1, |data| data.pages.len()),
+            }
+        });
+        while progress.remaining > 0 {
+            if ctx.flight.is_finished() {
+                return Err(QueryReset.into());
+            }
+            let data = &mut progress.data;
+            let Some(param) = &data.next else { break };
             let page_ctx = ctx.for_page();
-            let page = self.0.fetch_page(&page_ctx, &param).await?;
-            data.next = self.0.get_next_page_param(&page, &param);
+            let page = match self.0.fetch_page(&page_ctx, param).await {
+                Ok(page) => page,
+                Err(error) => {
+                    ctx.flight.save_retry_state(progress);
+                    return Err(error);
+                }
+            };
+            let param = data.next.take().expect("a fetched page has a parameter");
+            let next = self.0.get_next_page_param(&page, &param);
             data.pages.push(Arc::new(LoadedPage {
                 data: page,
                 param,
                 reads: page_ctx.into_reads(),
             }));
             // A cursor that points into the retained pages cannot advance the list.
-            data.next = data
-                .next
-                .filter(|next| !data.pages.iter().any(|page| &page.param == next));
+            data.next = next.filter(|next| !data.pages.iter().any(|page| &page.param == next));
+            progress.remaining -= 1;
         }
+        let mut data = progress.data;
         if let Some(max) = self.0.max_pages() {
             let excess = data.pages.len().saturating_sub(max.get());
             data.pages.drain(..excess);

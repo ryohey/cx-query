@@ -24,16 +24,18 @@
 
 pub use cx_query;
 use cx_query::{
-    Client, Failure, Fetched, Id, Infinite, InfiniteData, InfiniteQuery, Observer, Query,
+    Client, Data, Failure, Fetched, Id, Infinite, InfiniteData, InfiniteQuery, NextPageResult,
+    Observer, Query,
 };
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{App, Context, EntityId, Global, Task, Window};
+use gpui::{App, Context, ElementId, EntityId, Global, Task, Window};
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub mod prelude {
-    pub use crate::{QueryApp, QueryView};
+    pub use crate::{QueryApp, QueryView, WithPrevious};
     pub use cx_query::prelude::*;
 }
 
@@ -50,8 +52,25 @@ impl Global for Queries {}
 #[derive(Default)]
 struct Asks {
     observers: HashMap<Id, Observer>,
+    previous: HashMap<ElementId, Previous>,
     /// What the view asked for in the active render scope.
     asked: Option<HashSet<Id>>,
+}
+
+struct Previous {
+    key: Box<dyn Any>,
+    group: Box<dyn Any>,
+    output: Arc<dyn Any + Send + Sync>,
+    used: bool,
+}
+
+/// A query result with an opt-in placeholder for a page change.
+pub enum WithPrevious<T> {
+    Loading,
+    Ready(Data<T>),
+    /// Data from a different key in the same group, while this key loads.
+    Placeholder(Arc<T>),
+    Failed(Arc<anyhow::Error>),
 }
 
 /// Make `client` the one views ask.
@@ -120,10 +139,20 @@ pub trait QueryView {
     /// Observe an infinite list inside this render's query scope.
     fn infinite_query<Q: InfiniteQuery>(
         &mut self,
-        query: Q,
+        key: &Infinite<Q>,
     ) -> Fetched<InfiniteData<Q::Page, Q::PageParam>> {
-        self.query(Infinite(query))
+        self.query(key.clone())
     }
+
+    /// Keep a view's last successful result while a different key loads.
+    /// Use a distinct slot per list and include filters or account identity
+    /// in the group to keep placeholders within the same result set.
+    fn query_with_previous<Q: Query, G: PartialEq + 'static>(
+        &mut self,
+        slot: impl Into<ElementId>,
+        group: G,
+        query: Q,
+    ) -> WithPrevious<Q::Output>;
 }
 
 impl<V: 'static> QueryView for Context<'_, V> {
@@ -153,6 +182,8 @@ impl<V: 'static> QueryView for Context<'_, V> {
             && let Some(asked) = asks.asked.take()
         {
             asks.observers.retain(|id, _| asked.contains(id));
+            asks.previous
+                .retain(|_, value| std::mem::take(&mut value.used));
         }
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
@@ -198,6 +229,60 @@ impl<V: 'static> QueryView for Context<'_, V> {
             .insert(id);
         client.read(&query)
     }
+
+    fn query_with_previous<Q: Query, G: PartialEq + 'static>(
+        &mut self,
+        slot: impl Into<ElementId>,
+        group: G,
+        query: Q,
+    ) -> WithPrevious<Q::Output> {
+        let fetched = self.query(query.clone());
+        let view = self.entity_id();
+        let slot = slot.into();
+        let previous = if self.has_global::<Queries>()
+            && let Some(asks) = self.global_mut::<Queries>().views.get_mut(&view)
+            && asks.asked.is_some()
+        {
+            if let Fetched::Ready(data) = fetched {
+                asks.previous.insert(
+                    slot,
+                    Previous {
+                        key: Box::new(query),
+                        group: Box::new(group),
+                        output: data.output().clone(),
+                        used: true,
+                    },
+                );
+                return WithPrevious::Ready(data);
+            }
+            if let Some(previous) = asks.previous.get_mut(&slot) {
+                if previous.group.downcast_ref::<G>() == Some(&group)
+                    && let Some(previous_key) = previous.key.downcast_ref::<Q>()
+                {
+                    previous.used = true;
+                    (previous_key != &query).then(|| {
+                        previous
+                            .output
+                            .clone()
+                            .downcast()
+                            .expect("the slot holds this query's output")
+                    })
+                } else {
+                    asks.previous.remove(&slot);
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match fetched {
+            Fetched::Loading => previous.map_or(WithPrevious::Loading, WithPrevious::Placeholder),
+            Fetched::Ready(data) => WithPrevious::Ready(data),
+            Fetched::Failed(error) => WithPrevious::Failed(error),
+        }
+    }
 }
 
 /// Await a query as a GPUI task.
@@ -209,8 +294,15 @@ pub trait QueryApp {
     /// Load the next page from a scroll or click handler.
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
-        query: Q,
-    ) -> Task<anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>>;
+        key: &Infinite<Q>,
+    ) -> Task<anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>>;
+
+    /// Start an automatic append only if the displayed snapshot is still ready.
+    fn request_next_page<Q: InfiniteQuery>(
+        &mut self,
+        key: &Infinite<Q>,
+        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+    ) -> bool;
 }
 
 impl QueryApp for App {
@@ -221,10 +313,18 @@ impl QueryApp for App {
 
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
-        query: Q,
-    ) -> Task<anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>> {
-        let fetch = client(self).fetch_next_page(query);
+        key: &Infinite<Q>,
+    ) -> Task<anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>> {
+        let fetch = client(self).fetch_next_page(key);
         self.background_executor().spawn(fetch)
+    }
+
+    fn request_next_page<Q: InfiniteQuery>(
+        &mut self,
+        key: &Infinite<Q>,
+        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+    ) -> bool {
+        client(self).request_next_page(key, displayed)
     }
 }
 

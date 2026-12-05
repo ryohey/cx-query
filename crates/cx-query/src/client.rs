@@ -6,7 +6,9 @@ use crate::fetched::{Data, FetchError, Fetched};
 use crate::flight::{FetchKind, Flight, Outcome, Snapshot};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
 use crate::runtime::{BoxFuture, Runtime, Threads};
-use crate::{Infinite, InfiniteData, InfiniteQuery, MissingDependency, Query, Revision};
+use crate::{
+    Infinite, InfiniteData, InfiniteQuery, MissingDependency, NextPageResult, Query, Revision,
+};
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -95,6 +97,18 @@ impl fmt::Display for FetchPanicked {
 
 impl std::error::Error for FetchPanicked {}
 
+/// A reset superseded the fetch this caller was waiting for.
+#[derive(Debug)]
+pub struct QueryReset;
+
+impl fmt::Display for QueryReset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("query was reset while fetching")
+    }
+}
+
+impl std::error::Error for QueryReset {}
+
 /// A failure shared by every caller of one fetch.
 #[derive(Debug)]
 struct Shared(Arc<anyhow::Error>);
@@ -136,6 +150,14 @@ struct Store {
     weight: u64,
 }
 
+impl Store {
+    fn is_current(&self, id: Id, flight: &Flight) -> bool {
+        self.entries
+            .get(&id)
+            .is_some_and(|entry| entry.owns(flight))
+    }
+}
+
 struct Entry {
     /// The query (`Q`) and what its type does.
     query: Box<dyn Any + Send + Sync>,
@@ -144,6 +166,7 @@ struct Entry {
     unindex: fn(&mut Store, &(dyn Any + Send + Sync)),
     options: Resolved,
     output: Option<Snapshot>,
+    version: u64,
     weight: u64,
     /// The last fetch's error, until one succeeds.
     error: Option<FetchError>,
@@ -174,6 +197,7 @@ impl Entry {
             unindex: unindex::<Q>,
             options,
             output: None,
+            version: 0,
             weight: 0,
             error: None,
             checked_at: None,
@@ -192,6 +216,12 @@ impl Entry {
 
     fn output<Q: Query>(&self) -> Option<Arc<Q::Output>> {
         self.output.as_ref()?.output.clone().downcast().ok()
+    }
+
+    fn owns(&self, flight: &Flight) -> bool {
+        self.flight
+            .as_deref()
+            .is_some_and(|current| std::ptr::eq(current, flight))
     }
 
     fn has_current_version(&self, changed: u64) -> bool {
@@ -275,10 +305,13 @@ fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFut
 async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
     let (query, check, retry) = {
         let mut store = inner.lock();
-        let entry = store
+        let Some(entry) = store
             .entries
             .get_mut(&id)
-            .expect("an in-flight entry exists");
+            .filter(|entry| entry.owns(&flight))
+        else {
+            return;
+        };
         if !flight.wanted() {
             // Nobody waits for it any more: skip it, and leave it stale.
             entry.flight = None;
@@ -297,13 +330,15 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
         (query, check, entry.options.retry)
     };
     if let Some((sources, deps)) = check
-        && inner.refresh_dependencies(id, &sources, &deps).await
+        && inner
+            .refresh_dependencies(id, &flight, &sources, &deps)
+            .await
         && inner.settle_current(id, &flight, &sources, &deps)
     {
         return;
     }
     let mut attempt = 0;
-    loop {
+    while !flight.is_finished() {
         let ctx = FetchCtx {
             inner: inner.clone(),
             id,
@@ -321,6 +356,7 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
                 let last = error.is::<DependencyFailed>()
                     || error.is::<MissingDependency>()
                     || error.is::<Cycle>()
+                    || error.is::<QueryReset>()
                     || attempt >= retry.times
                     || !flight.wanted();
                 if last {
@@ -339,8 +375,12 @@ impl Inner {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn previous<Q: Query>(&self, id: Id) -> Option<Arc<Q::Output>> {
-        self.lock().entries.get(&id)?.output::<Q>()
+    pub(crate) fn previous<Q: Query>(&self, id: Id, flight: &Flight) -> Option<Arc<Q::Output>> {
+        self.lock()
+            .entries
+            .get(&id)
+            .filter(|entry| entry.owns(flight))?
+            .output::<Q>()
     }
 
     /// The entry of `query`, made if missing.
@@ -369,6 +409,10 @@ impl Inner {
             .and_then(|index| index.downcast_ref::<HashMap<Q, Id>>())
     }
 
+    fn cached_id<Q: Query>(store: &Store, query: &Q) -> Option<Id> {
+        Self::index::<Q>(store)?.get(query).copied()
+    }
+
     /// The entry's flight, started if none runs.
     fn begin(self: &Arc<Self>, store: &mut Store, id: Id, kept: bool) -> Arc<Flight> {
         self.begin_as(store, id, kept, FetchKind::Refresh)
@@ -388,6 +432,11 @@ impl Inner {
             }
             return flight.clone();
         }
+        let kind = if entry.output.is_none() {
+            FetchKind::Initial
+        } else {
+            kind
+        };
         let flight = Arc::new(Flight::new(kind));
         if kept {
             flight.keep();
@@ -401,8 +450,17 @@ impl Inner {
     }
 
     /// Wait on `id`'s flight, from the fetch of `from`.
-    fn join(self: &Arc<Self>, store: &mut Store, from: Option<Id>, id: Id) -> anyhow::Result<Wait> {
-        if let Some(from) = from {
+    fn join(
+        self: &Arc<Self>,
+        store: &mut Store,
+        from: Option<(Id, Arc<Flight>)>,
+        id: Id,
+    ) -> anyhow::Result<Wait> {
+        if let Some((from, source)) = &from {
+            let from = *from;
+            if !store.is_current(from, source) {
+                return Err(QueryReset.into());
+            }
             let path = if from == id {
                 Some(vec![id])
             } else {
@@ -415,10 +473,10 @@ impl Inner {
             }
         }
         let flight = self.begin(store, id, false);
-        if let Some(from) = from {
+        if let Some((from, _)) = &from {
             store
                 .waits
-                .entry(from)
+                .entry(*from)
                 .or_default()
                 .push((id, flight.clone()));
         }
@@ -430,11 +488,16 @@ impl Inner {
     pub(crate) async fn fetch_from<Q: Query>(
         self: Arc<Self>,
         query: Q,
-        from: Option<Id>,
+        from: Option<(Id, Arc<Flight>)>,
     ) -> anyhow::Result<(Arc<Q::Output>, Id, u64)> {
         let (id, wait) = {
             let mut store = self.lock();
-            self.sweep(&mut store);
+            if let Some((from, source)) = &from
+                && !store.is_current(*from, source)
+            {
+                return Err(QueryReset.into());
+            }
+            self.sweep(&mut store, None);
             let id = self.entry_id(&mut store, &query);
             let now = Instant::now();
             let entry = store.entries.get_mut(&id).expect("an entry made");
@@ -465,6 +528,7 @@ impl Inner {
     async fn refresh_dependencies(
         self: &Arc<Self>,
         id: Id,
+        flight: &Arc<Flight>,
         sources: &[(Revision, u64)],
         deps: &[(Id, u64)],
     ) -> bool {
@@ -486,7 +550,7 @@ impl Inner {
                     }
                     continue;
                 }
-                match self.join(&mut store, Some(id), dep) {
+                match self.join(&mut store, Some((id, flight.clone())), dep) {
                     Ok(wait) => wait,
                     Err(_) => return false,
                 }
@@ -548,10 +612,13 @@ impl Inner {
             }) {
                 return false;
             }
-            let entry = store
+            let Some(entry) = store
                 .entries
                 .get_mut(&id)
-                .expect("an in-flight entry exists");
+                .filter(|entry| entry.owns(flight))
+            else {
+                return false;
+            };
             entry.checked_at = Some(Instant::now());
             let snapshot = entry.output.clone().expect("a checked entry has an output");
             (snapshot, self.land(&mut store, id, false))
@@ -574,20 +641,23 @@ impl Inner {
             .any(|(source, stamp)| source.read() != *stamp);
         let (snapshot, notify) = {
             let mut store = self.lock();
-            let entry = store
+            let Some(entry) = store
                 .entries
                 .get_mut(&id)
-                .expect("an in-flight entry exists");
+                .filter(|entry| entry.owns(flight))
+            else {
+                return;
+            };
             let same = entry
                 .output::<Q>()
                 .is_some_and(|old| Q::same(&old, &output));
             let (old_weight, mut new_weight) = (entry.weight, entry.weight);
             if !same {
                 new_weight = Q::weight(&output);
-                let changed = entry.output.as_ref().map_or(1, |value| value.changed + 1);
+                entry.version += 1;
                 entry.output = Some(Snapshot {
                     output: Arc::new(output),
-                    changed,
+                    changed: entry.version,
                 });
                 entry.weight = new_weight;
             }
@@ -630,19 +700,23 @@ impl Inner {
     }
 
     fn fail(self: &Arc<Self>, id: Id, flight: &Flight, error: anyhow::Error) {
-        let report = !error.is::<DependencyFailed>();
+        let report = !error.is::<DependencyFailed>() && !error.is::<QueryReset>();
         let error = Arc::new(error);
         let (notify, query, kept_output) = {
             let mut store = self.lock();
             let query = describe_id(&store, id);
-            let mut kept_output = false;
-            if let Some(entry) = store.entries.get_mut(&id) {
-                entry.error = Some(FetchError {
-                    error: error.clone(),
-                    kind: flight.kind,
-                });
-                kept_output = entry.output.is_some();
-            }
+            let Some(entry) = store
+                .entries
+                .get_mut(&id)
+                .filter(|entry| entry.owns(flight))
+            else {
+                return;
+            };
+            entry.error = Some(FetchError {
+                error: error.clone(),
+                kind: flight.kind,
+            });
+            let kept_output = entry.output.is_some();
             (self.land(&mut store, id, true), query, kept_output)
         };
         flight.finish(Err(error.clone()));
@@ -700,7 +774,7 @@ impl Inner {
 
     /// Drop the entries past their gc time, then the least recently used
     /// past the capacity, at most once a second.
-    fn sweep(&self, store: &mut Store) {
+    fn sweep(&self, store: &mut Store, protected: Option<Id>) {
         let now = Instant::now();
         let over = self.capacity.is_some_and(|cap| store.weight > cap);
         if !over
@@ -732,7 +806,7 @@ impl Inner {
                 let oldest = store
                     .entries
                     .iter()
-                    .filter(|(_, e)| idle(e) && e.output.is_some())
+                    .filter(|(id, e)| protected != Some(**id) && idle(e) && e.output.is_some())
                     .min_by_key(|(_, e)| e.unobserved_since)
                     .map(|(id, _)| *id);
                 match oldest {
@@ -823,13 +897,18 @@ fn path(store: &Store, start: Id, goal: Id) -> Option<Vec<Id>> {
 /// One caller's interest in a flight and, for a dependency, its wait edge.
 struct Wait {
     inner: Arc<Inner>,
-    from: Option<Id>,
+    from: Option<(Id, Arc<Flight>)>,
     to: Id,
     flight: Arc<Flight>,
 }
 
 impl Wait {
-    fn new(inner: Arc<Inner>, from: Option<Id>, to: Id, flight: Arc<Flight>) -> Self {
+    fn new(
+        inner: Arc<Inner>,
+        from: Option<(Id, Arc<Flight>)>,
+        to: Id,
+        flight: Arc<Flight>,
+    ) -> Self {
         flight.add_waiter();
         Self {
             inner,
@@ -847,11 +926,16 @@ impl Wait {
 impl Drop for Wait {
     fn drop(&mut self) {
         self.flight.remove_waiter();
-        let Some(from) = self.from else { return };
+        let Some((from, source)) = &self.from else {
+            return;
+        };
         let mut store = self.inner.lock();
+        if !store.is_current(*from, source) {
+            return;
+        }
         let edges = store
             .waits
-            .get_mut(&from)
+            .get_mut(from)
             .expect("a dependency wait has an edge");
         let index = edges
             .iter()
@@ -859,7 +943,7 @@ impl Drop for Wait {
             .expect("the wait's edge is registered");
         edges.swap_remove(index);
         if edges.is_empty() {
-            store.waits.remove(&from);
+            store.waits.remove(from);
         }
     }
 }
@@ -914,16 +998,18 @@ impl Client {
     /// returned without a request.
     pub fn fetch_next_page<Q: InfiniteQuery>(
         &self,
-        query: Q,
-    ) -> impl Future<Output = anyhow::Result<Arc<InfiniteData<Q::Page, Q::PageParam>>>> + Send + 'static
-    {
+        key: &Infinite<Q>,
+    ) -> impl Future<Output = anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>>
+    + Send
+    + 'static {
         let inner = self.inner.clone();
+        let key = key.clone();
         async move {
-            let query = Infinite(query);
             let (wait, notify) = {
                 let mut store = inner.lock();
-                inner.sweep(&mut store);
-                let id = inner.entry_id(&mut store, &query);
+                let current = Inner::cached_id(&store, &key);
+                inner.sweep(&mut store, current);
+                let id = inner.entry_id(&mut store, &key);
                 let entry = store.entries.get_mut(&id).expect("an entry made");
                 entry.touch(Instant::now());
                 if let Some(flight) = &entry.flight {
@@ -938,7 +1024,7 @@ impl Client {
                     } else if let Some(previous) = previous
                         && !previous.has_next_page()
                     {
-                        return Ok(previous);
+                        return Ok(NextPageResult::End(previous));
                     } else {
                         FetchKind::NextPage
                     };
@@ -948,21 +1034,63 @@ impl Client {
                 }
             };
             notify.iter().for_each(|observer| observer());
+            let kind = wait.flight.kind;
             let value = wait
                 .outcome()
                 .await
                 .map_err(|error| anyhow::Error::new(Shared(error)))?;
-            Ok(value
+            let data = value
                 .output
                 .downcast()
-                .expect("an infinite flight holds its pages"))
+                .expect("an infinite flight holds its pages");
+            Ok(match kind {
+                FetchKind::Initial => NextPageResult::Loaded(data),
+                FetchKind::Refresh => NextPageResult::Refreshed(data),
+                FetchKind::NextPage => NextPageResult::Appended(data),
+            })
         }
+    }
+
+    /// Start an append for a displayed snapshot, if it is still current and
+    /// ready for automatic loading. Returns whether a new request started.
+    /// After an error, use [`Self::fetch_next_page`] for an explicit retry.
+    pub fn request_next_page<Q: InfiniteQuery>(
+        &self,
+        key: &Infinite<Q>,
+        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+    ) -> bool {
+        let notify = {
+            let mut store = self.inner.lock();
+            let Some(id) = Inner::cached_id(&store, key) else {
+                return false;
+            };
+            self.inner.sweep(&mut store, Some(id));
+            let Some(entry) = store.entries.get_mut(&id) else {
+                return false;
+            };
+            if entry.flight.is_some()
+                || entry.stale
+                || entry.error.is_some()
+                || !entry.output::<Infinite<Q>>().is_some_and(|output| {
+                    std::ptr::eq(output.as_ref(), displayed) && output.has_next_page()
+                })
+            {
+                return false;
+            }
+            entry.touch(Instant::now());
+            let notify: Vec<_> = entry.observers.values().cloned().collect();
+            self.inner
+                .begin_as(&mut store, id, true, FetchKind::NextPage);
+            notify
+        };
+        notify.iter().for_each(|observer| observer());
+        true
     }
 
     /// Start fetching `query` if it is stale, and keep it.
     pub fn prefetch<Q: Query>(&self, query: Q) {
         let mut store = self.inner.lock();
-        self.inner.sweep(&mut store);
+        self.inner.sweep(&mut store, None);
         let id = self.inner.entry_id(&mut store, &query);
         let now = Instant::now();
         let entry = store.entries.get_mut(&id).expect("an entry made");
@@ -976,7 +1104,7 @@ impl Client {
     /// check of an invalidated entry.
     pub fn read<Q: Query>(&self, query: &Q) -> Fetched<Q::Output> {
         let mut store = self.inner.lock();
-        self.inner.sweep(&mut store);
+        self.inner.sweep(&mut store, None);
         let id = self.inner.entry_id(&mut store, query);
         let entry = store.entries.get_mut(&id).expect("an entry made");
         entry.touch(Instant::now());
@@ -1007,8 +1135,8 @@ impl Client {
     /// `getQueryData`).
     pub fn peek<Q: Query>(&self, query: &Q) -> Option<Arc<Q::Output>> {
         let store = self.inner.lock();
-        let id = Inner::index::<Q>(&store)?.get(query)?;
-        store.entries.get(id)?.output::<Q>()
+        let id = Inner::cached_id(&store, query)?;
+        store.entries.get(&id)?.output::<Q>()
     }
 
     /// Use `query` until the observer drops: a stale entry is checked now
@@ -1020,7 +1148,7 @@ impl Client {
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Observer {
         let mut store = self.inner.lock();
-        self.inner.sweep(&mut store);
+        self.inner.sweep(&mut store, None);
         let id = self.inner.entry_id(&mut store, query);
         store.next_observer += 1;
         let key = store.next_observer;
@@ -1052,12 +1180,59 @@ impl Client {
 
     /// Mark `query` stale.
     pub fn invalidate<Q: Query>(&self, query: &Q) {
-        self.invalidate_ids(|store| {
-            Inner::index::<Q>(store)
-                .and_then(|index| index.get(query).copied())
-                .into_iter()
-                .collect()
-        });
+        self.invalidate_ids(|store| Inner::cached_id(store, query).into_iter().collect());
+    }
+
+    /// Clear this key's cached result and restart it for its current observers.
+    /// An infinite query starts again at its initial page parameter.
+    ///
+    /// Waiters on any superseded fetch receive [`QueryReset`] in the error chain.
+    pub fn reset<Q: Query>(&self, query: &Q) {
+        let (retired, discarded, notify) = {
+            let mut store = self.inner.lock();
+            let Some(id) = Inner::cached_id(&store, query) else {
+                return;
+            };
+            let entry = store.entries.get_mut(&id).expect("an indexed entry exists");
+            let retired = entry.flight.take();
+            let discarded = (entry.output.take(), entry.error.take());
+            let weight = std::mem::take(&mut entry.weight);
+            let deps = std::mem::take(&mut entry.deps);
+            entry.sources.clear();
+            entry.checked_at = None;
+            entry.stale = true;
+            entry.again = false;
+            entry.refresh_seen = false;
+            entry.touch(Instant::now());
+            let mut notify: Vec<_> = entry.observers.values().cloned().collect();
+            store.weight -= weight;
+            store.waits.remove(&id);
+            for (dep, _) in deps {
+                if let Some(entry) = store.entries.get_mut(&dep) {
+                    entry.dependents.remove(&id);
+                }
+            }
+            let mut dependents: Vec<_> = store.entries[&id].dependents.iter().copied().collect();
+            if let Some(flight) = &retired {
+                // A first read of this key has a wait edge before it has a dependency edge.
+                dependents.extend(store.waits.iter().filter_map(|(&from, edges)| {
+                    edges
+                        .iter()
+                        .any(|(to, waited)| *to == id && Arc::ptr_eq(waited, flight))
+                        .then_some(from)
+                }));
+            }
+            if !notify.is_empty() {
+                self.inner.begin(&mut store, id, true);
+            }
+            notify.extend(self.inner.invalidate(&mut store, dependents));
+            (retired, discarded, notify)
+        };
+        if let Some(flight) = retired {
+            flight.finish(Err(Arc::new(QueryReset.into())));
+        }
+        drop(discarded);
+        notify.iter().for_each(|observer| observer());
     }
 
     /// Mark every query of type `Q` stale.

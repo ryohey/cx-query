@@ -66,34 +66,56 @@ impl InfiniteQuery for Messages {
 }
 ```
 
-`MessageApi` and `MessagePage` are app types. In GPUI, read
-`cx.infinite_query(Messages(channel_id))` within `cx.with_queries`. On
-`Ready(data)`, render `data.pages().flat_map(|page| &page.messages)`.
-Use the same action in a Load more button or a list's scroll handler.
+`MessageApi` and `MessagePage` are app types. Use one key for the whole
+list, such as `let key = Infinite(Messages(channel_id));`. In GPUI, read
+`cx.infinite_query(&key)` within `cx.with_queries`. On `Ready(data)`,
+render `data.pages().flat_map(|page| &page.messages)`.
 
 ```rust,ignore
-use cx_query_gpui::QueryApp;
+use cx_query_gpui::prelude::*;
 
 // In the Ready branch, configure the current list's scroll handler.
-let can_load = data.has_next_page() && !data.refreshing() && data.next_page_error().is_none();
+let displayed = data.output().clone();
 list_state.set_scroll_handler(move |event, _, cx| {
-    if can_load && event.visible_range.end.saturating_add(8) >= event.count {
-        cx.fetch_next_page(Messages(channel_id)).detach();
+    if event.visible_range.end.saturating_add(8) >= event.count {
+        cx.request_next_page(&key, &displayed);
     }
 });
 ```
 
-`is_fetching_next_page()` drives a loading row, and
-`next_page_error()` lets you offer a retry while keeping the loaded pages
-visible. Outside GPUI, use `client.fetch_next_page(key).await`. Invalidate
-with `client.invalidate(&Infinite(key))` to refresh retained pages in
-order using fresh cursors. `max_pages()` can cap retention for long lists.
-Concurrent calls for a list share its in-flight request.
+The scroll action starts only if the displayed snapshot is still current
+and a next page is available. For a Load more or Retry button, use
+`cx.fetch_next_page(&key)`. Outside GPUI, await
+`client.fetch_next_page(&key)`. Its result reports `Loaded`, `Appended`,
+`Refreshed`, or `End`. Concurrent calls share the active request.
+`is_fetching_next_page()` drives a loading row, and `next_page_error()`
+lets you offer a retry while keeping the loaded pages visible.
 
-For a UI that jumps directly to a page, include the page number in a
-regular `Query` key so each page can be fetched and cached independently.
-The accumulated-list API follows
+`client.invalidate(&key)` refreshes the retained pages in order using
+fresh cursors. If a page fails during refresh, retries resume at that page.
+`max_pages()` limits the retained window. Use `client.reset(&key)` to
+return to the initial page, keeping existing view observers. The
+accumulated-list API follows
 [TanStack Query's infinite queries](https://tanstack.com/query/latest/docs/framework/react/guides/infinite-queries).
+
+### Keep the previous page visible
+
+For direct page navigation, put the page number in a regular `Query` key.
+In GPUI, opt in to a view-local placeholder while another page loads.
+Use a distinct slot per list and include account and filter identity in
+the group so the placeholder belongs to the same result set.
+
+```rust,ignore
+cx.with_queries(|cx| match cx.query_with_previous("results", filters.clone(), page_key) {
+    WithPrevious::Ready(page) => render_rows(&page, page.has_next),
+    WithPrevious::Placeholder(page) => render_rows(&page, false),
+    WithPrevious::Loading => loading(),
+    WithPrevious::Failed(error) => error_view(&error),
+})
+```
+
+The placeholder is a display result for that view. The cache continues
+to hold each page under its own key.
 
 ## Bring your own data client
 

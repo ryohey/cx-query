@@ -14,6 +14,7 @@ pub(crate) type Outcome = Result<Snapshot, Arc<anyhow::Error>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FetchKind {
+    Initial,
     Refresh,
     NextPage,
 }
@@ -27,6 +28,7 @@ pub(crate) struct Flight {
 #[derive(Default)]
 struct State {
     outcome: Option<Outcome>,
+    retry_state: Option<Box<dyn Any + Send>>,
     waiters: usize,
     /// Run to the end even when nobody waits (views, prefetches).
     kept: bool,
@@ -59,7 +61,7 @@ impl Flight {
 
     pub(crate) fn wanted(&self) -> bool {
         let state = self.state();
-        state.waiters > 0 || state.kept
+        state.outcome.is_none() && (state.waiters > 0 || state.kept)
     }
 
     pub(crate) fn is_finished(&self) -> bool {
@@ -67,8 +69,28 @@ impl Flight {
     }
 
     pub(crate) fn finish(&self, outcome: Outcome) {
-        self.state().outcome = Some(outcome);
+        let retry_state = {
+            let mut state = self.state();
+            if state.outcome.is_some() {
+                return;
+            }
+            state.outcome = Some(outcome);
+            state.retry_state.take()
+        };
         self.finished.notify(usize::MAX);
+        drop(retry_state);
+    }
+
+    pub(crate) fn take_retry_state<T: Any + Send>(&self) -> Option<T> {
+        let state = self.state().retry_state.take()?;
+        Some(*state.downcast().expect("a flight retries the same query"))
+    }
+
+    pub(crate) fn save_retry_state(&self, value: impl Any + Send) {
+        let mut state = self.state();
+        if state.outcome.is_none() {
+            state.retry_state = Some(Box::new(value));
+        }
     }
 
     pub(crate) async fn outcome(&self) -> Outcome {

@@ -35,10 +35,11 @@ mod runtime;
 
 pub use client::{
     Client, ClientBuilder, Cycle, DependencyFailed, Failure, FetchPanicked, Id, Observer,
+    QueryReset,
 };
 pub use ctx::{FetchCtx, MissingDependency};
 pub use fetched::{Data, Fetched};
-pub use infinite::{Infinite, InfiniteData, InfiniteQuery};
+pub use infinite::{Infinite, InfiniteData, InfiniteQuery, NextPageResult};
 pub use options::{GcTime, Interval, Options, Retry, StaleTime};
 pub use revision::Revision;
 pub use runtime::{BoxFuture, Runtime, Threads, block_on};
@@ -76,8 +77,8 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 pub mod prelude {
     pub use crate::Fetched::{self, Failed, Loading, Ready};
     pub use crate::{
-        Client, FetchCtx, GcTime, Infinite, InfiniteData, InfiniteQuery, Options, Query, Revision,
-        StaleTime,
+        Client, FetchCtx, GcTime, Infinite, InfiniteData, InfiniteQuery, NextPageResult, Options,
+        Query, Revision, StaleTime,
     };
 }
 
