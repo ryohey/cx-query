@@ -3,6 +3,9 @@
 Let your Rust views ask for data by type. Reuse the client you already
 have and let cx-query share, cache, and refresh query results.
 
+Both `cx-query` and `cx-query-gpui` support Linux, macOS, Windows, and
+[web browsers via WebAssembly](#browser-wasm).
+
 ## Why?
 
 As an app grows, the same loading, error, and refresh logic spreads
