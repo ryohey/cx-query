@@ -1,0 +1,16 @@
+[book]
+title = "cx-query"
+authors = ["ryohey"]
+language = "en"
+src = "src"
+
+[output.html]
+site-url = "/cx-query/"
+git-repository-url = "https://github.com/ryohey/cx-query"
+edit-url-template = "https://github.com/ryohey/cx-query/edit/main/docs/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/custom.css"]
+
+[output.html.playground]
+runnable = false

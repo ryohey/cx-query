@@ -30,3 +30,12 @@ HTTP should use a local server so CI can run without a public endpoint.
 
 The [design notes](DESIGN.md) describe which parts belong in the core and
 which belong in an integration crate.
+
+### Documentation
+
+The guide in [docs](docs) is an [mdBook](https://rust-lang.github.io/mdBook/).
+Preview it while you edit:
+
+```sh
+mdbook serve docs --open
+```

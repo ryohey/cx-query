@@ -1,0 +1,15 @@
+:root {
+    --content-max-width: 760px;
+}
+
+.content main {
+    line-height: 1.65;
+}
+
+.content h1 {
+    margin-top: 0.5em;
+}
+
+.content table {
+    font-size: 0.95em;
+}
