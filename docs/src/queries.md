@@ -68,7 +68,7 @@ matter how many lists use it.
 
 ## Name your sources
 
-When a fetch reads files, tell the client with a revision.
+When a fetch reads files, name them to the client as sources.
 
 ```rust,ignore
 async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Part>> {
@@ -83,7 +83,7 @@ async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Part>> {
 | `Source::folder(path)` | an entry in the folder is added, removed, or changed |
 | `Source::fixed()` | never; the output depends only on the key |
 
-A check of a stale entry reads its revisions again and fetches only if
+A check of a stale entry stamps its sources again and fetches only if
 one moved, like an HTTP `304 Not Modified`. A fetch that names no source
 is fetched again on every check. That's fine to start with.
 

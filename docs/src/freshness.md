@@ -39,14 +39,14 @@ Client::builder().defaults(
 ```
 
 The defaults follow TanStack Query on purpose, so its documentation
-applies here too. With [revisions](queries.md#name-your-sources), a stale
+applies here too. With [sources](queries.md#name-your-sources), a stale
 time of zero on a file-backed query costs a `stat`, not a read.
 
 ## When a stale entry is checked
 
 `stale_time` says when data counts as old. A trigger starts the check:
 a view starting to ask, window focus, the interval, or an invalidation.
-The revisions decide whether to fetch.
+The sources decide whether to fetch.
 
 Only entries in use are checked right away. Others are checked the next
 time something asks for them.

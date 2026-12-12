@@ -114,7 +114,7 @@ the compiler checks the key, its fields and its output.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `cx-query` | `Query`, `FetchContext`, `Client`, options, revisions, the store | anyhow, async-executor, async-io, and optional Tokio support |
+| `cx-query` | `Query`, `FetchContext`, `Client`, options, sources, the store | anyhow, async-executor, async-io, and optional Tokio support |
 | `cx-query-gpui` | `cx.with_queries`, `cx.query`, `cx.fetch`, the prelude | cx-query, gpui |
 
 The core does not depend on gpui. Fetches run on background threads, and
@@ -394,12 +394,12 @@ cx-query.
   that folder (`fn lists_dir(root) -> PathBuf`) and the query passes it to
   `depends_on`. Otherwise the query and the loader can drift apart
   silently.
-- **Use a folder revision to notice added files.** `Source::file` on the
+- **Use a folder source to notice added files.** `Source::file` on the
   files read misses a file that was added. `Source::folder` stamps the
   folder's entries, so a new or removed file moves it.
 - **A fetch that reads many files may name no source.** It is then fetched
   again on every invalidation instead of being checked. That is a fine
-  start; give it a revision when the reload becomes slow.
+  start; name its sources when the reload becomes slow.
 - **A root query for a shared context.** When many catalogs read from one
   install, make the install itself a query (`Install { path }`: it checks
   the folder is an install, `Source::fixed()`) and have every catalog
@@ -497,33 +497,33 @@ cost.
 | Call | Does |
 |---|---|
 | `ctx.query(q).await` | the other query's `Arc<Output>`; records it as a dependency |
-| `ctx.try_get::<T>()?` | the provided handle of type `T`, or a missing-dependency error |
+| `ctx.try_get::<T>()?` | the provided handle of type `T`, or a `MissingHandleError` |
 | `ctx.get::<T>()` | the provided handle of type `T`, panicking if absent |
-| `ctx.depends_on(revision)` | a source this entry is read from, with its revision now |
+| `ctx.depends_on(source)` | a source this entry is read from, stamped now |
 | `ctx.is_cancelled()` | whether anyone still waits, for long synchronous work that stops early |
 
 `ctx.query` is lazy: it starts or joins the other query when awaited.
 Use `ctx.try_get::<T>()?` when missing configuration should be reported
 by the query. The client skips retries for that error. If query code
-panics, the caller receives a `PanicError` error after unwinding.
+panics, the caller receives a `PanicError` after unwinding.
 
 ## Freshness
 
 An entry is stale once its stale time has passed or it is invalidated. A
 stale entry is checked when something triggers it (a view starting to ask,
 the window's focus, the interval, an invalidation), and a check of an
-entry with revisions is cheap: revisions work as an ETag. The client reads
-the entry's revisions again, those given with `depends_on` and those of
+entry with sources is cheap: their stamps work as an ETag. The client stamps
+the entry's sources again, those given with `depends_on` and those of
 every query it awaited; when none moved, the entry is fresh again without
 a fetch. Otherwise it is fetched again, as is an entry whose fetch named
 no source.
 
-A revision is `Source::file(path)` (size and modification time),
+A source is `Source::file(path)` (size and modification time),
 `Source::folder(path)` (its entries' names, sizes and modification
 times, so an added file moves it) or `Source::fixed()`, which a fetch
 reading nothing outside other queries names.
 
-A fetch records each revision when it reads it, and the client compares
+A fetch records each source's stamp when it reads it, and the client compares
 them again when the fetch ends: an output read from a source that moved
 meanwhile is kept, marked stale, and fetched again.
 

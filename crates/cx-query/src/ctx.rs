@@ -84,9 +84,9 @@ impl FetchContext {
     }
 
     /// A source this entry is read from, with its stamp now.
-    pub fn depends_on(&self, revision: Source) {
-        let stamp = revision.read();
-        self.reads().sources.push((revision, stamp));
+    pub fn depends_on(&self, source: Source) {
+        let stamp = source.read();
+        self.reads().sources.push((source, stamp));
     }
 
     /// Whether nobody waits for this fetch any more, for long synchronous

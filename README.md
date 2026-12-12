@@ -248,7 +248,7 @@ methods work in a browser view. The
 shows how to start and host a GPUI web app.
 
 The `ThreadPool` runtime, `block_on`, Tokio adapter, and file and folder
-revisions are native APIs. On the web, await fetches and use
+sources are native APIs. On the web, await fetches and use
 `invalidate` when your data source changes.
 
 ## Development

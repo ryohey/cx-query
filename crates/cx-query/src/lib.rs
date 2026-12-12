@@ -78,8 +78,8 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 pub mod prelude {
     pub use crate::Fetched::{self, Failed, Loading, Ready};
     pub use crate::{
-        Client, FetchContext, GcTime, Infinite, InfiniteData, InfiniteQuery, NextPage, Options,
-        Query, Source, StaleTime,
+        Client, FetchContext, GcTime, Infinite, InfiniteData, InfiniteQuery, Interval, NextPage,
+        Options, Query, Retry, Source, StaleTime,
     };
 }
 

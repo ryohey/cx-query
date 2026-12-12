@@ -32,6 +32,6 @@ shows how to start and host a GPUI web app.
 
 ## Native only
 
-`ThreadPool`, `block_on`, the Tokio adapter, and file and folder revisions
+`ThreadPool`, `block_on`, the Tokio adapter, and file and folder sources
 aren't available on the web. Await fetches and call `invalidate` when your
 data changes.
