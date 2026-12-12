@@ -1,5 +1,9 @@
 # cx-query
 
+[![crates.io](https://img.shields.io/crates/v/cx-query.svg)](https://crates.io/crates/cx-query)
+[![docs.rs](https://img.shields.io/docsrs/cx-query)](https://docs.rs/cx-query)
+[![CI](https://github.com/ryohey/cx-query/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ryohey/cx-query/actions/workflows/ci.yml)
+
 Let your Rust views ask for data by type. Reuse the client you already
 have and let cx-query share, cache, and refresh query results.
 
@@ -116,55 +120,14 @@ impl InfiniteQuery for Messages {
 ```
 
 `MessageApi` and `MessagePage` are app types. Use one key for the whole
-list, such as `let key = Infinite(Messages(channel_id));`. In GPUI, read
-`cx.query(key.clone())` within `cx.with_queries`. On `Ready(data)`,
-render `data.pages().flat_map(|page| &page.messages)`.
+list, such as `Infinite(Messages(channel_id))`, and render
+`data.pages().flat_map(|page| &page.messages)` when it's ready. Loading
+the next page, retrying a failed page, and refreshing keep the loaded
+pages visible.
 
-```rust,ignore
-use cx_query_gpui::prelude::*;
-
-// In the Ready branch, configure the current list's scroll handler.
-let displayed = data.output().clone();
-list_state.set_scroll_handler(move |event, _, cx| {
-    if event.visible_range.end.saturating_add(8) >= event.count {
-        cx.request_next_page(&key, &displayed);
-    }
-});
-```
-
-The scroll action starts only if the displayed snapshot is still current
-and a next page is available. For a Load more or Retry button, use
-`cx.fetch_next_page(&key)`. Outside GPUI, await
-`client.fetch_next_page(&key)`. Its result reports `Loaded`, `Appended`,
-`Refreshed`, or `End`. Concurrent calls share the active request.
-`is_fetching_next_page()` drives a loading row, and `next_page_error()`
-lets you offer a retry while keeping the loaded pages visible.
-
-`client.invalidate(&key)` refreshes the retained pages in order using
-fresh cursors. If a page fails during refresh, retries resume at that page.
-`max_pages()` limits the retained window. Use `client.reset(&key)` to
-return to the initial page, keeping existing view observers. The
-accumulated-list API follows
-[TanStack Query's infinite queries](https://tanstack.com/query/latest/docs/framework/react/guides/infinite-queries).
-
-### Keep the previous page visible
-
-For direct page navigation, put the page number in a regular `Query` key.
-In GPUI, opt in to a view-local placeholder while another page loads.
-Use a distinct slot per list and include account and filter identity in
-the group so the placeholder belongs to the same result set.
-
-```rust,ignore
-cx.with_queries(|cx| match cx.query_with_previous("results", filters.clone(), page_key) {
-    WithPrevious::Ready(page) => render_rows(&page, page.has_next),
-    WithPrevious::Placeholder(page) => render_rows(&page, false),
-    WithPrevious::Loading => loading(),
-    WithPrevious::Failed(error) => error_view(&error),
-})
-```
-
-The placeholder is a display result for that view. The cache continues
-to hold each page under its own key.
+The [pagination guide](https://ryohey.github.io/cx-query/pagination.html)
+covers scroll-driven loading, Load more buttons, page limits, and keeping
+the previous page on screen during page-number navigation.
 
 ## Try it
 
