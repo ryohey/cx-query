@@ -692,7 +692,10 @@ fn a_set_output_is_read_superseding_a_fetch_and_can_be_put_back() {
     until("the first fetch is running", || started.try_recv().is_ok());
     let mut waiter = Box::pin(client.fetch(ResetSource));
     let mut poll = Context::from_waker(Waker::noop());
-    assert!(waiter.as_mut().poll(&mut poll).is_pending(), "joins the fetch");
+    assert!(
+        waiter.as_mut().poll(&mut poll).is_pending(),
+        "joins the fetch"
+    );
     assert_eq!(client.set(&ResetSource, 10), None);
     assert_eq!(*block_on(waiter).unwrap(), 10);
     assert!(seen.load(Ordering::SeqCst) >= 1);
