@@ -33,7 +33,7 @@ let client = Client::builder()
 impl Query for Catalog {
     type Output = Vec<Item>;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Item>> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Item>> {
         ctx.try_get::<CatalogApi>()?.items(self.0).await
     }
 }
@@ -52,7 +52,7 @@ records it as a dependency.
 impl Query for Repos {
     type Output = Vec<Repo>;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Repo>> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Repo>> {
         let user = ctx.query(User { id: self.user }).await?;
         ctx.try_get::<Api>()?.repos(&user.login).await
     }
@@ -71,17 +71,17 @@ matter how many lists use it.
 When a fetch reads files, tell the client with a revision.
 
 ```rust,ignore
-async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Part>> {
-    ctx.depends_on(Revision::folder(&self.folder));
+async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Part>> {
+    ctx.depends_on(Source::folder(&self.folder));
     read_parts(&self.folder)
 }
 ```
 
-| Revision | Changes when |
+| Source | Changes when |
 | --- | --- |
-| `Revision::file(path)` | the file's size or modification time changes |
-| `Revision::folder(path)` | an entry in the folder is added, removed, or changed |
-| `Revision::fixed()` | never; the output depends only on the key |
+| `Source::file(path)` | the file's size or modification time changes |
+| `Source::folder(path)` | an entry in the folder is added, removed, or changed |
+| `Source::fixed()` | never; the output depends only on the key |
 
 A check of a stale entry reads its revisions again and fetches only if
 one moved, like an HTTP `304 Not Modified`. A fetch that names no source

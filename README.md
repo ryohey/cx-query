@@ -59,11 +59,11 @@ impl InfiniteQuery for Messages {
         None
     }
 
-    async fn fetch_page(&self, cx: &FetchCtx, before: &Self::PageParam) -> anyhow::Result<MessagePage> {
+    async fn fetch_page(&self, cx: &FetchContext, before: &Self::PageParam) -> anyhow::Result<MessagePage> {
         cx.try_get::<MessageApi>()?.history(self.0, before.as_deref()).await
     }
 
-    fn get_next_page_param(&self, last: &MessagePage, _: &Self::PageParam) -> Option<Self::PageParam> {
+    fn next_page_param(&self, last: &MessagePage, _: &Self::PageParam) -> Option<Self::PageParam> {
         last.next_cursor.clone().map(Some)
     }
 }
@@ -135,7 +135,7 @@ struct Catalog(u64);
 impl Query for Catalog {
     type Output = Vec<Item>;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         ctx.try_get::<CatalogStore>()?.items(self.0).await
     }
 }
@@ -188,7 +188,7 @@ tokio = { version = "1", features = ["rt", "time"] }
 
 Copy the [runnable example](https://github.com/ryohey/cx-query/blob/main/crates/cx-query/examples/http.rs) into
 `src/main.rs`, or use an application client you already have. With the
-Tokio feature, its runtime handle implements `cx_query::Runtime`.
+Tokio feature, its runtime handle implements `cx_query::runtime::Runtime`.
 
 ```rust,ignore
 let client = Client::builder()
@@ -205,7 +205,7 @@ without checking for a while.
 Include any input that changes the response in the query key.
 
 Use `ctx.query(other).await` to build on another query. For local files,
-use `ctx.depends_on(Revision::file(path))` to check freshness without
+use `ctx.depends_on(Source::file(path))` to check freshness without
 rereading an unchanged file. From `Client::fetch`, use `error.chain()`
 to inspect the original transport, decoding, or query error.
 
@@ -247,7 +247,7 @@ methods work in a browser view. The
 [GPUI Kit WebAssembly guide](https://gpui-kit.com/docs/webassembly/)
 shows how to start and host a GPUI web app.
 
-The `Threads` runtime, `block_on`, Tokio adapter, and file and folder
+The `ThreadPool` runtime, `block_on`, Tokio adapter, and file and folder
 revisions are native APIs. On the web, await fetches and use
 `invalidate` when your data source changes.
 

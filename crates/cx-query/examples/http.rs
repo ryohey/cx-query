@@ -18,7 +18,7 @@ struct TodoData {
 impl Query for Todo {
     type Output = TodoData;
 
-    async fn fetch(&self, cx: &FetchCtx) -> anyhow::Result<TodoData> {
+    async fn fetch(&self, cx: &FetchContext) -> anyhow::Result<TodoData> {
         let response = cx.try_get::<reqwest::Client>()?.get(&self.0).send().await?;
         Ok(response.error_for_status()?.json().await?)
     }
@@ -30,7 +30,7 @@ struct Image(String);
 impl Query for Image {
     type Output = Bytes;
 
-    async fn fetch(&self, cx: &FetchCtx) -> anyhow::Result<Bytes> {
+    async fn fetch(&self, cx: &FetchContext) -> anyhow::Result<Bytes> {
         let response = cx.try_get::<reqwest::Client>()?.get(&self.0).send().await?;
         Ok(response.error_for_status()?.bytes().await?)
     }

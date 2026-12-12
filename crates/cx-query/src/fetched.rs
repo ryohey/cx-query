@@ -40,7 +40,7 @@ impl<T> Data<T> {
     }
 
     /// A fetch of newer data is running.
-    pub fn refreshing(&self) -> bool {
+    pub fn is_refreshing(&self) -> bool {
         self.fetching.is_some()
     }
 

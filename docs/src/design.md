@@ -39,13 +39,13 @@ That line keeps the query layer small.
    it runs to the end and its output is kept.
 5. Entries live while they're used, plus their gc time.
 
-Fetches run on the client's runtime. The default, `Threads`, has four
+Fetches run on the client's runtime. The default, `ThreadPool`, has four
 workers. A fetch is async so that waiting on another query doesn't hold a
 thread. Heavy synchronous work inside a fetch holds one only while it
 runs. If many slow fetches start at once, give the client a wider pool.
 
 `cx-query` doesn't depend on GPUI. GPUI's `Context` isn't `Send`, so a
-fetch gets cx-query's own `FetchCtx`. This also lets queries run in tests
+fetch gets cx-query's own `FetchContext`. This also lets queries run in tests
 and command-line tools.
 
 ## Decisions

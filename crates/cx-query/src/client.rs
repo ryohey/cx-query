@@ -1,14 +1,15 @@
 //! The client: entries by key, one flight per entry, freshness, and what
 //! changes reach.
 
-use crate::ctx::{FetchCtx, Reads};
+use crate::ctx::{FetchContext, Reads};
+use crate::error::{
+    CycleError, DependencyError, Failure, MissingHandleError, PanicError, ResetError,
+};
 use crate::fetched::{Data, FetchError, Fetched};
 use crate::flight::{FetchKind, Flight, Outcome, Snapshot};
 use crate::options::{GcTime, Interval, Options, Resolved, StaleTime};
 use crate::runtime::{BoxFuture, Runtime, default_runtime};
-use crate::{
-    Infinite, InfiniteData, InfiniteQuery, MissingDependency, NextPageResult, Query, Revision,
-};
+use crate::{Infinite, InfiniteData, InfiniteQuery, NextPage, Query, Source};
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -31,87 +32,7 @@ pub struct Client {
 
 /// An entry's id, unique within its client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Id(u64);
-
-/// A fetch that failed after its retries, as the client reports it.
-#[derive(Clone)]
-pub struct Failure {
-    /// The query, by `Debug`.
-    pub query: String,
-    pub error: Arc<anyhow::Error>,
-    /// A refresh failed: the entry keeps its earlier output, so views go
-    /// on showing that (`Ready`) and not the error.
-    pub kept_output: bool,
-}
-
-/// A query a fetch awaited failed; the fetch is not retried for it.
-#[derive(Debug)]
-pub struct DependencyFailed {
-    pub(crate) query: String,
-    pub(crate) error: Arc<anyhow::Error>,
-}
-
-impl DependencyFailed {
-    pub fn query(&self) -> &str {
-        &self.query
-    }
-
-    pub fn error(&self) -> &Arc<anyhow::Error> {
-        &self.error
-    }
-}
-
-impl fmt::Display for DependencyFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: {:#}", self.query, self.error)
-    }
-}
-
-impl std::error::Error for DependencyFailed {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.error.as_ref().as_ref())
-    }
-}
-
-/// A fetch waited, directly or through others, on itself.
-#[derive(Debug)]
-pub struct Cycle {
-    pub(crate) chain: Vec<String>,
-}
-
-impl fmt::Display for Cycle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "a query waits on itself: {}", self.chain.join(" -> "))
-    }
-}
-
-impl std::error::Error for Cycle {}
-
-/// Query code panicked while a fetch was running.
-#[derive(Debug)]
-pub struct FetchPanicked {
-    message: String,
-}
-
-impl fmt::Display for FetchPanicked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "query fetch panicked: {}", self.message)
-    }
-}
-
-impl std::error::Error for FetchPanicked {}
-
-/// A reset superseded the fetch this caller was waiting for.
-#[derive(Debug)]
-pub struct QueryReset;
-
-impl fmt::Display for QueryReset {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("query was reset while fetching")
-    }
-}
-
-impl std::error::Error for QueryReset {}
+pub struct QueryId(u64);
 
 /// A failure shared by every caller of one fetch.
 #[derive(Debug)]
@@ -143,19 +64,19 @@ pub(crate) struct Inner {
 
 #[derive(Default)]
 struct Store {
-    /// Per query type, `HashMap<Q, Id>`.
+    /// Per query type, `HashMap<Q, QueryId>`.
     index: HashMap<TypeId, Box<dyn Any + Send>>,
-    entries: HashMap<Id, Entry>,
+    entries: HashMap<QueryId, Entry>,
     next_id: u64,
     next_observer: u64,
     /// The entries an in-flight fetch waits on.
-    waits: HashMap<Id, Vec<(Id, Arc<Flight>)>>,
+    waits: HashMap<QueryId, Vec<(QueryId, Arc<Flight>)>>,
     swept: Option<Instant>,
     weight: u64,
 }
 
 impl Store {
-    fn is_current(&self, id: Id, flight: &Flight) -> bool {
+    fn is_current(&self, id: QueryId, flight: &Flight) -> bool {
         self.entries
             .get(&id)
             .is_some_and(|entry| entry.owns(flight))
@@ -166,7 +87,7 @@ struct Entry {
     /// The query (`Q`) and what its type does.
     query: Box<dyn Any + Send + Sync>,
     describe: fn(&(dyn Any + Send + Sync)) -> String,
-    run: fn(Arc<Inner>, Id, Arc<Flight>) -> BoxFuture,
+    run: fn(Arc<Inner>, QueryId, Arc<Flight>) -> BoxFuture,
     unindex: fn(&mut Store, &(dyn Any + Send + Sync)),
     options: Resolved,
     output: Option<Snapshot>,
@@ -179,9 +100,9 @@ struct Entry {
     /// Invalidated, or read from a source that moved.
     stale: bool,
     /// Sources read by the fetch. An empty list means the query must fetch again.
-    sources: Vec<(Revision, u64)>,
-    deps: Vec<(Id, u64)>,
-    dependents: HashSet<Id>,
+    sources: Vec<(Source, u64)>,
+    deps: Vec<(QueryId, u64)>,
+    dependents: HashSet<QueryId>,
     flight: Option<Arc<Flight>>,
     /// Explicitly invalidated while in flight, or committed with outdated reads.
     again: bool,
@@ -266,13 +187,13 @@ fn unindex<Q: Query>(store: &mut Store, query: &(dyn Any + Send + Sync)) {
     let index = store
         .index
         .get_mut(&TypeId::of::<Q>())
-        .and_then(|index| index.downcast_mut::<HashMap<Q, Id>>());
+        .and_then(|index| index.downcast_mut::<HashMap<Q, QueryId>>());
     if let (Some(index), Some(query)) = (index, query.downcast_ref::<Q>()) {
         index.remove(query);
     }
 }
 
-fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFuture {
+fn run_boxed<Q: Query>(inner: Arc<Inner>, id: QueryId, flight: Arc<Flight>) -> BoxFuture {
     Box::pin(async move {
         let result = {
             let mut fetch = pin!(run::<Q>(inner.clone(), id, flight.clone()));
@@ -295,7 +216,7 @@ fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFut
             inner.fail(
                 id,
                 &flight,
-                FetchPanicked {
+                PanicError {
                     message: message.into(),
                 }
                 .into(),
@@ -306,7 +227,7 @@ fn run_boxed<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) -> BoxFut
 
 /// A flight: check the entry's sources and dependencies, else fetch it
 /// with its retries.
-async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
+async fn run<Q: Query>(inner: Arc<Inner>, id: QueryId, flight: Arc<Flight>) {
     let (query, check, retry) = {
         let mut store = inner.lock();
         let Some(entry) = store
@@ -343,7 +264,7 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
     }
     let mut attempt = 0;
     while !flight.is_finished() {
-        let ctx = FetchCtx {
+        let ctx = FetchContext {
             inner: inner.clone(),
             id,
             flight: flight.clone(),
@@ -357,10 +278,10 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: Id, flight: Arc<Flight>) {
                 return;
             }
             Err(error) => {
-                let last = error.is::<DependencyFailed>()
-                    || error.is::<MissingDependency>()
-                    || error.is::<Cycle>()
-                    || error.is::<QueryReset>()
+                let last = error.is::<DependencyError>()
+                    || error.is::<MissingHandleError>()
+                    || error.is::<CycleError>()
+                    || error.is::<ResetError>()
                     || attempt >= retry.times
                     || !flight.wanted();
                 if last {
@@ -379,7 +300,11 @@ impl Inner {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn previous<Q: Query>(&self, id: Id, flight: &Flight) -> Option<Arc<Q::Output>> {
+    pub(crate) fn previous<Q: Query>(
+        &self,
+        id: QueryId,
+        flight: &Flight,
+    ) -> Option<Arc<Q::Output>> {
         self.lock()
             .entries
             .get(&id)
@@ -388,17 +313,17 @@ impl Inner {
     }
 
     /// The entry of `query`, made if missing.
-    fn entry_id<Q: Query>(&self, store: &mut Store, query: &Q) -> Id {
+    fn entry_id<Q: Query>(&self, store: &mut Store, query: &Q) -> QueryId {
         let index = store
             .index
             .entry(TypeId::of::<Q>())
-            .or_insert_with(|| Box::new(HashMap::<Q, Id>::new()))
-            .downcast_mut::<HashMap<Q, Id>>()
+            .or_insert_with(|| Box::new(HashMap::<Q, QueryId>::new()))
+            .downcast_mut::<HashMap<Q, QueryId>>()
             .expect("an index of its type");
         if let Some(&id) = index.get(query) {
             return id;
         }
-        let id = Id(store.next_id + 1);
+        let id = QueryId(store.next_id + 1);
         index.insert(query.clone(), id);
         store.next_id += 1;
         let options = query.options().over(self.defaults).resolve();
@@ -406,26 +331,26 @@ impl Inner {
         id
     }
 
-    fn index<Q: Query>(store: &Store) -> Option<&HashMap<Q, Id>> {
+    fn index<Q: Query>(store: &Store) -> Option<&HashMap<Q, QueryId>> {
         store
             .index
             .get(&TypeId::of::<Q>())
-            .and_then(|index| index.downcast_ref::<HashMap<Q, Id>>())
+            .and_then(|index| index.downcast_ref::<HashMap<Q, QueryId>>())
     }
 
-    fn cached_id<Q: Query>(store: &Store, query: &Q) -> Option<Id> {
+    fn cached_id<Q: Query>(store: &Store, query: &Q) -> Option<QueryId> {
         Self::index::<Q>(store)?.get(query).copied()
     }
 
     /// The entry's flight, started if none runs.
-    fn begin(self: &Arc<Self>, store: &mut Store, id: Id, kept: bool) -> Arc<Flight> {
+    fn begin(self: &Arc<Self>, store: &mut Store, id: QueryId, kept: bool) -> Arc<Flight> {
         self.begin_as(store, id, kept, FetchKind::Refresh)
     }
 
     fn begin_as(
         self: &Arc<Self>,
         store: &mut Store,
-        id: Id,
+        id: QueryId,
         kept: bool,
         kind: FetchKind,
     ) -> Arc<Flight> {
@@ -457,13 +382,13 @@ impl Inner {
     fn join(
         self: &Arc<Self>,
         store: &mut Store,
-        from: Option<(Id, Arc<Flight>)>,
-        id: Id,
+        from: Option<(QueryId, Arc<Flight>)>,
+        id: QueryId,
     ) -> anyhow::Result<Wait> {
         if let Some((from, source)) = &from {
             let from = *from;
             if !store.is_current(from, source) {
-                return Err(QueryReset.into());
+                return Err(ResetError.into());
             }
             let path = if from == id {
                 Some(vec![id])
@@ -473,7 +398,7 @@ impl Inner {
             if let Some(path) = path {
                 let mut chain = vec![describe_id(store, from)];
                 chain.extend(path.iter().map(|&id| describe_id(store, id)));
-                return Err(anyhow::Error::new(Cycle { chain }));
+                return Err(anyhow::Error::new(CycleError { chain }));
             }
         }
         let flight = self.begin(store, id, false);
@@ -492,14 +417,14 @@ impl Inner {
     pub(crate) async fn fetch_from<Q: Query>(
         self: Arc<Self>,
         query: Q,
-        from: Option<(Id, Arc<Flight>)>,
-    ) -> anyhow::Result<(Arc<Q::Output>, Id, u64)> {
+        from: Option<(QueryId, Arc<Flight>)>,
+    ) -> anyhow::Result<(Arc<Q::Output>, QueryId, u64)> {
         let (id, wait) = {
             let mut store = self.lock();
             if let Some((from, source)) = &from
                 && !store.is_current(*from, source)
             {
-                return Err(QueryReset.into());
+                return Err(ResetError.into());
             }
             self.sweep(&mut store, None);
             let id = self.entry_id(&mut store, &query);
@@ -531,10 +456,10 @@ impl Inner {
     /// Whether the entry's sources and dependencies are as it read them.
     async fn refresh_dependencies(
         self: &Arc<Self>,
-        id: Id,
+        id: QueryId,
         flight: &Arc<Flight>,
-        sources: &[(Revision, u64)],
-        deps: &[(Id, u64)],
+        sources: &[(Source, u64)],
+        deps: &[(QueryId, u64)],
     ) -> bool {
         if sources
             .iter()
@@ -571,7 +496,7 @@ impl Inner {
     }
 
     /// End a flight; the observers to notify.
-    fn land(self: &Arc<Self>, store: &mut Store, id: Id, changed: bool) -> Vec<Notify> {
+    fn land(self: &Arc<Self>, store: &mut Store, id: QueryId, changed: bool) -> Vec<Notify> {
         let Some(entry) = store.entries.get_mut(&id) else {
             return Vec::new();
         };
@@ -595,10 +520,10 @@ impl Inner {
     /// The entry checked and found current.
     fn settle_current(
         self: &Arc<Self>,
-        id: Id,
+        id: QueryId,
         flight: &Flight,
-        sources: &[(Revision, u64)],
-        deps: &[(Id, u64)],
+        sources: &[(Source, u64)],
+        deps: &[(QueryId, u64)],
     ) -> bool {
         if sources
             .iter()
@@ -634,7 +559,7 @@ impl Inner {
 
     fn commit<Q: Query>(
         self: &Arc<Self>,
-        id: Id,
+        id: QueryId,
         flight: &Flight,
         output: Q::Output,
         reads: Reads,
@@ -694,7 +619,8 @@ impl Inner {
             }
             let mut notify = self.land(&mut store, id, !same || had_error);
             if !same {
-                let dependents: Vec<Id> = store.entries[&id].dependents.iter().copied().collect();
+                let dependents: Vec<QueryId> =
+                    store.entries[&id].dependents.iter().copied().collect();
                 notify.extend(self.mark(&mut store, dependents));
             }
             (snapshot, notify)
@@ -703,8 +629,8 @@ impl Inner {
         notify.iter().for_each(|f| f());
     }
 
-    fn fail(self: &Arc<Self>, id: Id, flight: &Flight, error: anyhow::Error) {
-        let report = !error.is::<DependencyFailed>() && !error.is::<QueryReset>();
+    fn fail(self: &Arc<Self>, id: QueryId, flight: &Flight, error: anyhow::Error) {
+        let report = !error.is::<DependencyError>() && !error.is::<ResetError>();
         let error = Arc::new(error);
         let (notify, query, kept_output) = {
             let mut store = self.lock();
@@ -742,7 +668,7 @@ impl Inner {
     /// Mark `ids` and everything that depends on them stale; the ones in
     /// use are checked now, the others when next asked for. The observers
     /// to notify of the refresh.
-    fn mark(self: &Arc<Self>, store: &mut Store, ids: Vec<Id>) -> Vec<Notify> {
+    fn mark(self: &Arc<Self>, store: &mut Store, ids: Vec<QueryId>) -> Vec<Notify> {
         let mut seen = HashSet::new();
         let mut todo = ids;
         let mut notify = Vec::new();
@@ -767,7 +693,7 @@ impl Inner {
         notify
     }
 
-    fn invalidate(self: &Arc<Self>, store: &mut Store, ids: Vec<Id>) -> Vec<Notify> {
+    fn invalidate(self: &Arc<Self>, store: &mut Store, ids: Vec<QueryId>) -> Vec<Notify> {
         for id in &ids {
             if let Some(entry) = store.entries.get_mut(id) {
                 entry.again |= entry.flight.is_some();
@@ -778,7 +704,7 @@ impl Inner {
 
     /// Drop the entries past their gc time, then the least recently used
     /// past the capacity, at most once a second.
-    fn sweep(&self, store: &mut Store, protected: Option<Id>) {
+    fn sweep(&self, store: &mut Store, protected: Option<QueryId>) {
         let now = Instant::now();
         let over = self.capacity.is_some_and(|cap| store.weight > cap);
         if !over
@@ -790,7 +716,7 @@ impl Inner {
         }
         store.swept = Some(now);
         let idle = |e: &Entry| e.observers.is_empty() && e.flight.is_none();
-        let expired: Vec<Id> = store
+        let expired: Vec<QueryId> = store
             .entries
             .iter()
             .filter(|(_, e)| {
@@ -821,7 +747,7 @@ impl Inner {
         }
     }
 
-    fn interval(self: &Arc<Self>, id: Id, every: Duration) {
+    fn interval(self: &Arc<Self>, id: QueryId, every: Duration) {
         let client = Arc::downgrade(self);
         self.runtime.spawn(Box::pin(async move {
             loop {
@@ -849,7 +775,7 @@ impl Inner {
     }
 }
 
-fn remove(store: &mut Store, id: Id) {
+fn remove(store: &mut Store, id: QueryId) {
     let Some(entry) = store.entries.remove(&id) else {
         return;
     };
@@ -862,7 +788,7 @@ fn remove(store: &mut Store, id: Id) {
     }
 }
 
-fn describe_id(store: &Store, id: Id) -> String {
+fn describe_id(store: &Store, id: QueryId) -> String {
     store
         .entries
         .get(&id)
@@ -870,7 +796,7 @@ fn describe_id(store: &Store, id: Id) -> String {
 }
 
 /// A path of waits from `start` to `goal`, without `start`.
-fn path(store: &Store, start: Id, goal: Id) -> Option<Vec<Id>> {
+fn path(store: &Store, start: QueryId, goal: QueryId) -> Option<Vec<QueryId>> {
     let mut stack = vec![(start, vec![])];
     let mut seen = HashSet::new();
     while let Some((id, trail)) = stack.pop() {
@@ -901,16 +827,16 @@ fn path(store: &Store, start: Id, goal: Id) -> Option<Vec<Id>> {
 /// One caller's interest in a flight and, for a dependency, its wait edge.
 struct Wait {
     inner: Arc<Inner>,
-    from: Option<(Id, Arc<Flight>)>,
-    to: Id,
+    from: Option<(QueryId, Arc<Flight>)>,
+    to: QueryId,
     flight: Arc<Flight>,
 }
 
 impl Wait {
     fn new(
         inner: Arc<Inner>,
-        from: Option<(Id, Arc<Flight>)>,
-        to: Id,
+        from: Option<(QueryId, Arc<Flight>)>,
+        to: QueryId,
         flight: Arc<Flight>,
     ) -> Self {
         flight.add_waiter();
@@ -956,12 +882,12 @@ impl Drop for Wait {
 /// `on_change` hears when what the view sees changes.
 pub struct Observer {
     inner: Weak<Inner>,
-    id: Id,
+    id: QueryId,
     key: u64,
 }
 
 impl Observer {
-    pub fn id(&self) -> Id {
+    pub fn id(&self) -> QueryId {
         self.id
     }
 }
@@ -1003,7 +929,7 @@ impl Client {
     pub fn fetch_next_page<Q: InfiniteQuery>(
         &self,
         key: &Infinite<Q>,
-    ) -> impl Future<Output = anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>>
+    ) -> impl Future<Output = anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>>
     + Send
     + 'static {
         let inner = self.inner.clone();
@@ -1028,7 +954,7 @@ impl Client {
                     } else if let Some(previous) = previous
                         && !previous.has_next_page()
                     {
-                        return Ok(NextPageResult::End(previous));
+                        return Ok(NextPage::End(previous));
                     } else {
                         FetchKind::NextPage
                     };
@@ -1048,9 +974,9 @@ impl Client {
                 .downcast()
                 .expect("an infinite flight holds its pages");
             Ok(match kind {
-                FetchKind::Initial => NextPageResult::Loaded(data),
-                FetchKind::Refresh => NextPageResult::Refreshed(data),
-                FetchKind::NextPage => NextPageResult::Appended(data),
+                FetchKind::Initial => NextPage::Loaded(data),
+                FetchKind::Refresh => NextPage::Refreshed(data),
+                FetchKind::NextPage => NextPage::Appended(data),
             })
         }
     }
@@ -1177,7 +1103,7 @@ impl Client {
     }
 
     /// The id of `query`'s entry, made if missing.
-    pub fn id<Q: Query>(&self, query: &Q) -> Id {
+    pub fn query_id<Q: Query>(&self, query: &Q) -> QueryId {
         let mut store = self.inner.lock();
         self.inner.entry_id(&mut store, query)
     }
@@ -1190,7 +1116,7 @@ impl Client {
     /// Clear this key's cached result and restart it for its current observers.
     /// An infinite query starts again at its initial page parameter.
     ///
-    /// Waiters on any superseded fetch receive [`QueryReset`] in the error chain.
+    /// Waiters on any superseded fetch receive [`ResetError`] in the error chain.
     pub fn reset<Q: Query>(&self, query: &Q) {
         let (retired, discarded, notify) = {
             let mut store = self.inner.lock();
@@ -1233,7 +1159,7 @@ impl Client {
             (retired, discarded, notify)
         };
         if let Some(flight) = retired {
-            flight.finish(Err(Arc::new(QueryReset.into())));
+            flight.finish(Err(Arc::new(ResetError.into())));
         }
         drop(discarded);
         notify.iter().for_each(|observer| observer());
@@ -1268,7 +1194,7 @@ impl Client {
         self.invalidate_ids(|_| ids);
     }
 
-    fn invalidate_ids(&self, select: impl FnOnce(&Store) -> Vec<Id>) {
+    fn invalidate_ids(&self, select: impl FnOnce(&Store) -> Vec<QueryId>) {
         let notify = {
             let mut store = self.inner.lock();
             let ids = select(&store);
@@ -1279,10 +1205,10 @@ impl Client {
 
     /// The app's window was focused: check the stale entries in use that
     /// ask for it.
-    pub fn focus(&self) {
+    pub fn notify_focus(&self) {
         let mut store = self.inner.lock();
         let now = Instant::now();
-        let due: Vec<Id> = store
+        let due: Vec<QueryId> = store
             .entries
             .iter()
             .filter(|(_, e)| {
@@ -1299,7 +1225,7 @@ impl Client {
     }
 
     /// How many entries are being fetched now (TanStack's `isFetching`).
-    pub fn fetching(&self) -> usize {
+    pub fn fetching_count(&self) -> usize {
         let store = self.inner.lock();
         store
             .entries
@@ -1334,7 +1260,7 @@ impl ClientBuilder {
         self
     }
 
-    /// A handle fetches read with [`FetchCtx::get`].
+    /// A handle fetches read with [`FetchContext::get`].
     pub fn provide<T: Send + Sync + 'static>(mut self, handle: T) -> Self {
         self.handles.insert(TypeId::of::<T>(), Arc::new(handle));
         self

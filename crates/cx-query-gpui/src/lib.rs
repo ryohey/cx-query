@@ -23,9 +23,10 @@
 //! all of them when the view is released.
 
 pub use cx_query;
+use cx_query::error::Failure;
 use cx_query::{
-    Client, Data, Failure, Fetched, Id, Infinite, InfiniteData, InfiniteQuery, NextPageResult,
-    Observer, Query,
+    Client, Data, Fetched, Infinite, InfiniteData, InfiniteQuery, NextPage, Observer, Query,
+    QueryId,
 };
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -51,10 +52,10 @@ impl Global for Queries {}
 /// One view's queries.
 #[derive(Default)]
 struct Asks {
-    observers: HashMap<Id, Observer>,
+    observers: HashMap<QueryId, Observer>,
     previous: HashMap<ElementId, Previous>,
     /// What the view asked for in the active render scope.
-    asked: Option<HashSet<Id>>,
+    asked: Option<HashSet<QueryId>>,
 }
 
 struct Previous {
@@ -120,7 +121,7 @@ pub fn on_error(cx: &mut App, hook: impl Fn(&Failure, &mut App) + 'static) {
 pub fn refetch_on_focus<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
     cx.observe_window_activation(window, |_, window, cx| {
         if window.is_window_active() {
-            client(cx).focus();
+            client(cx).notify_focus();
         }
     })
     .detach();
@@ -207,7 +208,7 @@ impl<V: 'static> QueryView for Context<'_, V> {
         }
         let client = queries.client.clone();
         let changed = queries.changed.clone();
-        let id = client.id(&query);
+        let id = client.query_id(&query);
         let asks = self
             .global_mut::<Queries>()
             .views
@@ -295,7 +296,7 @@ pub trait QueryApp {
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-    ) -> Task<anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>>;
+    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>>;
 
     /// Start an automatic append only if the displayed snapshot is still ready.
     fn request_next_page<Q: InfiniteQuery>(
@@ -314,7 +315,7 @@ impl QueryApp for App {
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-    ) -> Task<anyhow::Result<NextPageResult<InfiniteData<Q::Page, Q::PageParam>>>> {
+    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>> {
         let fetch = client(self).fetch_next_page(key);
         self.background_executor().spawn(fetch)
     }

@@ -73,7 +73,7 @@ the browser request and decoding, returning the owned model to the query.
 For binary responses, return the result of `Response::bytes`.
 
 ```rust,ignore
-use cx_query::Browser;
+use cx_query::runtime::Browser;
 
 // Inside Query::fetch or InfiniteQuery::fetch_page
 let http = ctx.try_get::<reqwest::Client>()?.clone();

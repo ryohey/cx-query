@@ -1,5 +1,7 @@
+use crate::error::ResetError;
 use crate::prelude::*;
-use crate::{ClientBuilder, QueryReset, Retry, Threads, block_on};
+use crate::runtime::{ThreadPool, block_on};
+use crate::{ClientBuilder, Retry};
 use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -43,7 +45,7 @@ impl InfiniteQuery for Feed {
         "start"
     }
 
-    async fn fetch_page(&self, ctx: &FetchCtx, param: &&'static str) -> anyhow::Result<Page> {
+    async fn fetch_page(&self, ctx: &FetchContext, param: &&'static str) -> anyhow::Result<Page> {
         let source = ctx.try_get::<Arc<Source>>()?;
         let key = (self.0, *param);
         source.calls.lock().unwrap().push(key);
@@ -71,7 +73,7 @@ impl InfiniteQuery for Feed {
             .ok_or_else(|| anyhow::anyhow!("page unavailable"))
     }
 
-    fn get_next_page_param(&self, page: &Page, _: &&'static str) -> Option<&'static str> {
+    fn next_page_param(&self, page: &Page, _: &&'static str) -> Option<&'static str> {
         page.next
     }
 
@@ -120,7 +122,7 @@ fn concurrent_next_page_requests_share_one_append() {
     let key = Infinite(Feed(1, None));
 
     let initial = block_on(client.fetch_next_page(&key)).unwrap();
-    assert!(matches!(initial, NextPageResult::Loaded(_)));
+    assert!(matches!(initial, NextPage::Loaded(_)));
     assert_eq!(values(initial.data()), ["first"]);
     assert!(initial.data().has_next_page());
     let (changed, updates) = std::sync::mpsc::channel();
@@ -141,13 +143,13 @@ fn concurrent_next_page_requests_share_one_append() {
     release.try_send(()).unwrap();
     let first = block_on(first).unwrap();
     let second = block_on(second).unwrap();
-    assert!(matches!(first, NextPageResult::Appended(_)));
-    assert!(matches!(second, NextPageResult::Appended(_)));
+    assert!(matches!(first, NextPage::Appended(_)));
+    assert!(matches!(second, NextPage::Appended(_)));
     assert!(Arc::ptr_eq(first.data(), second.data()));
     assert_eq!(values(first.data()), ["first", "second"]);
     assert!(!first.data().has_next_page());
     let terminal = block_on(client.fetch_next_page(&key)).unwrap();
-    assert!(matches!(terminal, NextPageResult::End(_)));
+    assert!(matches!(terminal, NextPage::End(_)));
     assert!(Arc::ptr_eq(first.data(), terminal.data()));
     assert_eq!(*source.calls.lock().unwrap(), [(1, "start"), (1, "paused")]);
     updates.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -198,7 +200,7 @@ fn invalidation_refreshes_from_the_first_page_using_new_cursors() {
 
     client.invalidate(&key);
     let fresh = block_on(client.fetch_next_page(&key)).unwrap();
-    assert!(matches!(fresh, NextPageResult::Refreshed(_)));
+    assert!(matches!(fresh, NextPage::Refreshed(_)));
     let fresh = fresh.data();
     assert_eq!(values(fresh), ["new first", "new second"]);
     assert_eq!(
@@ -235,14 +237,14 @@ fn a_next_page_request_joins_an_in_flight_refresh() {
     let Ready(data) = client.read(&key) else {
         panic!("the refresh keeps its old pages")
     };
-    assert!(data.refreshing());
+    assert!(data.is_refreshing());
     assert!(!data.is_fetching_next_page());
     assert!(!client.request_next_page(&key, &data));
 
     release.try_send(()).unwrap();
     let refreshed = block_on(refresh).unwrap();
     let next = block_on(next).unwrap();
-    assert!(matches!(next, NextPageResult::Refreshed(_)));
+    assert!(matches!(next, NextPage::Refreshed(_)));
     assert!(Arc::ptr_eq(&refreshed, next.data()));
     assert_eq!(values(&refreshed), ["first", "second"]);
     assert_eq!(*source.calls.lock().unwrap(), [(1, "start"), (1, "paused")]);
@@ -281,12 +283,12 @@ fn page_limits_and_repeated_cursors_are_scoped_to_the_list_key() {
     assert_eq!(values(&data), ["second", "third"]);
     assert_eq!(*source.calls.lock().unwrap(), [(1, "second"), (1, "third")]);
 
-    let id = client.id(&key);
+    let id = client.query_id(&key);
     client.reset(&key);
-    assert_eq!(client.id(&key), id);
+    assert_eq!(client.query_id(&key), id);
     assert!(client.peek(&key).is_none());
     let reset = block_on(client.fetch_next_page(&key)).unwrap();
-    assert!(matches!(reset, NextPageResult::Loaded(_)));
+    assert!(matches!(reset, NextPage::Loaded(_)));
     assert_eq!(values(reset.data()), ["first"]);
 }
 
@@ -358,12 +360,12 @@ fn automatic_append_checks_the_displayed_snapshot_and_current_flight() {
     assert!(client.request_next_page(&key, &first));
     assert!(!client.request_next_page(&key, &first));
     release.try_send(()).unwrap();
-    until(|| client.fetching() == 0);
+    until(|| client.fetching_count() == 0);
     // The old event cannot append the third page, even though the flight is idle.
     assert!(!client.request_next_page(&key, &first));
     let next = client.peek(&key).unwrap();
     assert!(client.request_next_page(&key, &next));
-    until(|| client.fetching() == 0);
+    until(|| client.fetching_count() == 0);
     assert_eq!(
         values(&client.peek(&key).unwrap()),
         ["first", "second", "third"]
@@ -382,7 +384,7 @@ fn reset_keeps_the_observer_and_rejects_a_late_append() {
     source.set(1, "start", "first", Some("paused"));
     source.set(1, "paused", "obsolete second", None);
     source.set(2, "start", "worker barrier", None);
-    let client = builder(source.clone()).runtime(Threads::new(1)).build();
+    let client = builder(source.clone()).runtime(ThreadPool::new(1)).build();
     let key = Infinite(Feed(1, None));
     block_on(client.fetch(key.clone())).unwrap();
     let (changed, updates) = std::sync::mpsc::channel();
@@ -403,8 +405,8 @@ fn reset_keeps_the_observer_and_rejects_a_late_append() {
     let Err(error) = block_on(old) else {
         panic!("the old fetch was superseded")
     };
-    assert!(error.chain().any(|cause| cause.is::<QueryReset>()));
-    assert_eq!(client.id(&key), observer.id());
+    assert!(error.chain().any(|cause| cause.is::<ResetError>()));
+    assert_eq!(client.query_id(&key), observer.id());
     updates.recv_timeout(Duration::from_secs(5)).unwrap();
     until(|| {
         client

@@ -1,6 +1,6 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use cx_query::Runtime;
+use cx_query::runtime::Runtime;
 use cx_query_gpui::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
@@ -24,11 +24,11 @@ impl InfiniteQuery for Feed {
         1
     }
 
-    async fn fetch_page(&self, _: &FetchCtx, page: &u32) -> anyhow::Result<u32> {
+    async fn fetch_page(&self, _: &FetchContext, page: &u32) -> anyhow::Result<u32> {
         Ok(*page)
     }
 
-    fn get_next_page_param(&self, _: &u32, page: &u32) -> Option<u32> {
+    fn next_page_param(&self, _: &u32, page: &u32) -> Option<u32> {
         (*page == 1).then_some(2)
     }
 }
@@ -69,7 +69,7 @@ async fn appending_a_page_redraws_a_gpui_web_view() {
 
         assert_eq!(rendered.next().await.unwrap(), [1]);
         let append = app.update(|cx| cx.fetch_next_page(&Infinite(Feed)));
-        assert!(matches!(append.await.unwrap(), NextPageResult::Appended(_)));
+        assert!(matches!(append.await.unwrap(), NextPage::Appended(_)));
         while let Some(pages) = rendered.next().await {
             if pages == [1, 2] {
                 return;
@@ -78,7 +78,7 @@ async fn appending_a_page_redraws_a_gpui_web_view() {
         panic!("the view was released before the appended page was drawn");
     };
     pin_mut!(test);
-    let timeout = cx_query::Browser.sleep(Duration::from_secs(15));
+    let timeout = cx_query::runtime::Browser.sleep(Duration::from_secs(15));
     assert!(
         matches!(select(test, timeout).await, Either::Left(_)),
         "GPUI did not render both pages"

@@ -25,14 +25,14 @@ struct Square(u64);
 impl Query for Square {
     type Output = u64;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u64> {
-        ctx.depends_on(Revision::fixed());
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<u64> {
+        ctx.depends_on(Source::fixed());
         Ok(self.0 * self.0)
     }
 }
 ```
 
-`Revision::fixed()` says the output depends only on the key, so a check
+`Source::fixed()` says the output depends only on the key, so a check
 never needs to fetch it again.
 
 ## Fetch it
@@ -42,7 +42,7 @@ fetch, and the output is shared as `Arc<Output>`.
 
 ```rust,ignore
 let client = Client::builder().build();
-let nine = cx_query::block_on(client.fetch(Square(3)))?;
+let nine = cx_query::runtime::block_on(client.fetch(Square(3)))?;
 assert_eq!(*nine, 9);
 ```
 

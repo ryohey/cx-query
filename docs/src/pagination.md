@@ -19,11 +19,11 @@ impl InfiniteQuery for Messages {
         None
     }
 
-    async fn fetch_page(&self, cx: &FetchCtx, before: &Self::PageParam) -> anyhow::Result<MessagePage> {
+    async fn fetch_page(&self, cx: &FetchContext, before: &Self::PageParam) -> anyhow::Result<MessagePage> {
         cx.try_get::<MessageApi>()?.history(self.0, before.as_deref()).await
     }
 
-    fn get_next_page_param(&self, last: &MessagePage, _: &Self::PageParam) -> Option<Self::PageParam> {
+    fn next_page_param(&self, last: &MessagePage, _: &Self::PageParam) -> Option<Self::PageParam> {
         last.next_cursor.clone().map(Some)
     }
 }

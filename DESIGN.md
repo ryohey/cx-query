@@ -114,12 +114,12 @@ the compiler checks the key, its fields and its output.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `cx-query` | `Query`, `FetchCtx`, `Client`, options, revisions, the store | anyhow, async-executor, async-io, and optional Tokio support |
+| `cx-query` | `Query`, `FetchContext`, `Client`, options, revisions, the store | anyhow, async-executor, async-io, and optional Tokio support |
 | `cx-query-gpui` | `cx.with_queries`, `cx.query`, `cx.fetch`, the prelude | cx-query, gpui |
 
 The core does not depend on gpui. Fetches run on background threads, and
 gpui's `Context` lives on the main thread and is not `Send`, so the
-`ctx` a fetch sees is cx-query's own `FetchCtx`. Keeping the core free of
+`ctx` a fetch sees is cx-query's own `FetchContext`. Keeping the core free of
 gpui also means queries are tested without gpui, and command-line tools
 use the same queries as the app.
 
@@ -133,7 +133,7 @@ authentication, middleware, and connection pools across reads and writes.
    `Clone + Eq + Hash + Debug + Send + Sync + 'static`. The value is the
    key; code never builds key strings. Its `Output` is shared as
    `Arc<Output>`.
-2. **A query fetches itself.** `Query::fetch(&self, ctx: &FetchCtx)` is an
+2. **A query fetches itself.** `Query::fetch(&self, ctx: &FetchContext)` is an
    async fn returning `anyhow::Result<Output>`, and `Query::options(&self)`
    says how fresh the data stays. A query needs no registration, so a
    feature keeps its queries, their fetches and their options in its own
@@ -146,9 +146,9 @@ authentication, middleware, and connection pools across reads and writes.
    of an in-flight key waits for that fetch. A fetch not yet started that
    nobody waits for is skipped; a started fetch runs to its end and its
    output is kept. Fetches run on the client's runtime (by default
-   `Threads`: four executor workers with async timers); synchronous work
+   `ThreadPool`: four executor workers with async timers); synchronous work
    inside a fetch holds a thread only while it runs, and an await on
-   another query holds none. `client.fetching()` counts the entries
+   another query holds none. `client.fetching_count()` counts the entries
    being fetched (TanStack's `isFetching`).
 5. **Entries live by use.** An entry no view has asked for during its gc
    time is dropped. A client can also cap the entries by count, or by
@@ -208,14 +208,14 @@ struct Square(u64);
 
 impl Query for Square {
     type Output = u64;
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u64> {
-        ctx.depends_on(Revision::fixed());
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<u64> {
+        ctx.depends_on(Source::fixed());
         Ok(self.0 * self.0)
     }
 }
 
 let client = Client::builder().build();
-assert_eq!(*cx_query::block_on(client.fetch(Square(3))).unwrap(), 9);
+assert_eq!(*cx_query::runtime::block_on(client.fetch(Square(3))).unwrap(), 9);
 ```
 
 A query can use the same HTTP client and depend on another query.
@@ -232,7 +232,7 @@ pub struct User {
 impl Query for User {
     type Output = UserData;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<UserData> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<UserData> {
         let response = ctx.try_get::<reqwest::Client>()?
             .get(format!("https://api.example.com/users/{}", self.id))
             .send().await?;
@@ -252,7 +252,7 @@ impl Query for Repos {
         Options { stale_time: Some(StaleTime::After(Duration::from_secs(30))), ..Options::INHERIT }
     }
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Repo>> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Repo>> {
         let user = ctx.query(User { id: self.user }).await?;
         let response = ctx.try_get::<reqwest::Client>()?
             .get(format!("https://api.example.com/users/{}/repos", user.login))
@@ -338,8 +338,8 @@ pub struct Parts {
 impl Query for Parts {
     type Output = Vec<Part>;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Vec<Part>> {
-        ctx.depends_on(Revision::folder(&self.folder));
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Part>> {
+        ctx.depends_on(Source::folder(&self.folder));
         read_parts(&self.folder)
     }
 }
@@ -394,15 +394,15 @@ cx-query.
   that folder (`fn lists_dir(root) -> PathBuf`) and the query passes it to
   `depends_on`. Otherwise the query and the loader can drift apart
   silently.
-- **Use a folder revision to notice added files.** `Revision::file` on the
-  files read misses a file that was added. `Revision::folder` stamps the
+- **Use a folder revision to notice added files.** `Source::file` on the
+  files read misses a file that was added. `Source::folder` stamps the
   folder's entries, so a new or removed file moves it.
 - **A fetch that reads many files may name no source.** It is then fetched
   again on every invalidation instead of being checked. That is a fine
   start; give it a revision when the reload becomes slow.
 - **A root query for a shared context.** When many catalogs read from one
   install, make the install itself a query (`Install { path }`: it checks
-  the folder is an install, `Revision::fixed()`) and have every catalog
+  the folder is an install, `Source::fixed()`) and have every catalog
   ask for it first. Choosing the install again invalidates that one entry;
   the invalidation reaches every catalog. Adding a catalog later needs no
   new line in the "reload everything" code.
@@ -492,7 +492,7 @@ With revisions, the library's defaults are practical for files too: a
 read. An app that still picks `Never` does so for its policy, not for the
 cost.
 
-## FetchCtx
+## FetchContext
 
 | Call | Does |
 |---|---|
@@ -500,12 +500,12 @@ cost.
 | `ctx.try_get::<T>()?` | the provided handle of type `T`, or a missing-dependency error |
 | `ctx.get::<T>()` | the provided handle of type `T`, panicking if absent |
 | `ctx.depends_on(revision)` | a source this entry is read from, with its revision now |
-| `ctx.cancelled()` | whether anyone still waits, for long synchronous work that stops early |
+| `ctx.is_cancelled()` | whether anyone still waits, for long synchronous work that stops early |
 
 `ctx.query` is lazy: it starts or joins the other query when awaited.
 Use `ctx.try_get::<T>()?` when missing configuration should be reported
 by the query. The client skips retries for that error. If query code
-panics, the caller receives a `FetchPanicked` error after unwinding.
+panics, the caller receives a `PanicError` error after unwinding.
 
 ## Freshness
 
@@ -518,9 +518,9 @@ every query it awaited; when none moved, the entry is fresh again without
 a fetch. Otherwise it is fetched again, as is an entry whose fetch named
 no source.
 
-A revision is `Revision::file(path)` (size and modification time),
-`Revision::folder(path)` (its entries' names, sizes and modification
-times, so an added file moves it) or `Revision::fixed()`, which a fetch
+A revision is `Source::file(path)` (size and modification time),
+`Source::folder(path)` (its entries' names, sizes and modification
+times, so an added file moves it) or `Source::fixed()`, which a fetch
 reading nothing outside other queries names.
 
 A fetch records each revision when it reads it, and the client compares
@@ -645,7 +645,7 @@ seen.
 
 A practical split that follows: a **first** failure shows where the list
 would be (`Failed`), and the hook raises a toast only when
-`failure.kept_output` is true, when the view goes on showing old data and
+`failure.kept_output()` is true, when the view goes on showing old data and
 would hide the error. Each failure then shows exactly once.
 
 ### Retries
@@ -665,7 +665,7 @@ The client keeps which in-flight fetch waits on which. A fetch joining
 another that waits, directly or through others, on the first fails with an
 error naming the chain, across tasks and threads alike.
 
-The first design kept the call path in each `FetchCtx`. That misses a
+The first design kept the call path in each `FetchContext`. That misses a
 cycle made by joining: two fetches that each join the other's in-flight
 fetch never see the cycle on their own path, and wait forever. A
 wait-for table, checked before joining, finds it. Salsa detects cycles
@@ -673,7 +673,7 @@ across threads the same way.
 
 ## Threads and runtimes
 
-`Threads` (the default runtime) uses four `async-executor` workers and
+`ThreadPool` (the default runtime) uses four `async-executor` workers and
 `async-io` timers for retries and intervals. The `Runtime` trait lets an app
 supply a runtime that spawns boxed futures and sleeps. With the `tokio`
 feature, a Tokio runtime handle implements the trait directly.
@@ -682,7 +682,7 @@ feature, a Tokio runtime handle implements the trait directly.
   fetches started at once (prefetches at startup that each take tens of
   seconds) can fill the four threads and make light queries wait. Give
   such an app a wider pool, or a runtime of its own for the heavy ones.
-- `cx_query::block_on(future)` drives a future from synchronous code. It
+- `cx_query::runtime::block_on(future)` drives a future from synchronous code. It
   belongs on threads that are not the UI's: a worker thread of another
   library (an image loader's lane reading a catalog to find a picture),
   tests, command-line tools.
@@ -704,7 +704,7 @@ feature, a Tokio runtime handle implements the trait directly.
 | `client.invalidate(&q)`, `_all`, `_where` | the client's invalidation |
 
 `Fetched` is `Loading`, `Ready(Data<Output>)` or `Failed(Arc<anyhow::Error>)`.
-`Data` reads as the output (`Deref`); `data.refreshing()` tells a fetch of
+`Data` reads as the output (`Deref`); `data.is_refreshing()` tells a fetch of
 newer data is running and `data.error()` gives a failed refresh's error.
 `cx.query` asks memory only and never blocks a frame. A view uses the
 queries it asked for in its last render, each an observer of its entry
@@ -832,7 +832,7 @@ and nests one level deeper.
 - **A started fetch runs to its end.** One not yet started that nobody
   waits for is skipped. A virtual list that drops a row for one frame
   while scrolling then does not throw away a heavy load; long synchronous
-  work can still stop early by checking `ctx.cancelled()`. TanStack and
+  work can still stop early by checking `ctx.is_cancelled()`. TanStack and
   common image loaders do the same; Riverpod waits one frame before
   disposing.
 - **Freshness is TanStack's** stale time and invalidation. SWR's style,

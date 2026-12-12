@@ -11,12 +11,12 @@ pub use futures_lite::future::block_on;
 /// A pool of worker threads backed by an async executor.
 ///
 /// Dropping the runtime signals all workers to exit.
-pub struct Threads {
+pub struct ThreadPool {
     executor: Arc<Executor<'static>>,
     _shutdown: Sender<()>,
 }
 
-impl Threads {
+impl ThreadPool {
     pub fn new(width: usize) -> Self {
         let executor = Arc::new(Executor::new());
         let (shutdown, closed) = async_channel::bounded(1);
@@ -42,13 +42,13 @@ impl Threads {
     }
 }
 
-impl Default for Threads {
+impl Default for ThreadPool {
     fn default() -> Self {
         Self::new(4)
     }
 }
 
-impl Runtime for Threads {
+impl Runtime for ThreadPool {
     fn spawn(&self, future: BoxFuture) {
         self.executor.spawn(future).detach();
     }
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn dropping_threads_releases_the_executor_with_pending_tasks() {
-        let runtime = Threads::new(2);
+        let runtime = ThreadPool::new(2);
         let executor = Arc::downgrade(&runtime.executor);
         let (started, receive) = std::sync::mpsc::channel();
         let mut sleep = runtime.sleep(Duration::from_secs(3600));

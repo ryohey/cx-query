@@ -1,8 +1,9 @@
 //! Forward pagination backed by an ordinary query entry.
 
 use crate::ctx::Reads;
+use crate::error::ResetError;
 use crate::flight::FetchKind;
-use crate::{Data, FetchCtx, Options, Query, QueryReset};
+use crate::{Data, FetchContext, Options, Query};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::num::NonZeroUsize;
@@ -20,12 +21,12 @@ pub trait InfiniteQuery: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 
     fn fetch_page(
         &self,
-        ctx: &FetchCtx,
+        ctx: &FetchContext,
         param: &Self::PageParam,
     ) -> impl Future<Output = anyhow::Result<Self::Page>> + Send;
 
     /// Return the next parameter, or `None` at the end of the list.
-    fn get_next_page_param(
+    fn next_page_param(
         &self,
         last_page: &Self::Page,
         last_param: &Self::PageParam,
@@ -47,7 +48,7 @@ pub trait InfiniteQuery: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 pub struct Infinite<Q>(pub Q);
 
 /// What a request for the next page did.
-pub enum NextPageResult<T> {
+pub enum NextPage<T> {
     /// The list was empty, so the request loaded its first page.
     Loaded(Arc<T>),
     /// The request appended a page or joined the same append.
@@ -58,7 +59,7 @@ pub enum NextPageResult<T> {
     End(Arc<T>),
 }
 
-impl<T> NextPageResult<T> {
+impl<T> NextPage<T> {
     pub fn data(&self) -> &Arc<T> {
         match self {
             Self::Loaded(data) | Self::Appended(data) | Self::Refreshed(data) | Self::End(data) => {
@@ -116,7 +117,7 @@ impl<Page, Param> Data<InfiniteData<Page, Param>> {
 impl<Q: InfiniteQuery> Query for Infinite<Q> {
     type Output = InfiniteData<Q::Page, Q::PageParam>;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         let mut progress = ctx.flight.take_retry_state().unwrap_or_else(|| {
             let previous = ctx.inner.previous::<Self>(ctx.id, &ctx.flight);
             if ctx.flight.kind == FetchKind::NextPage
@@ -144,7 +145,7 @@ impl<Q: InfiniteQuery> Query for Infinite<Q> {
         });
         while progress.remaining > 0 {
             if ctx.flight.is_finished() {
-                return Err(QueryReset.into());
+                return Err(ResetError.into());
             }
             let data = &mut progress.data;
             let Some(param) = &data.next else { break };
@@ -157,7 +158,7 @@ impl<Q: InfiniteQuery> Query for Infinite<Q> {
                 }
             };
             let param = data.next.take().expect("a fetched page has a parameter");
-            let next = self.0.get_next_page_param(&page, &param);
+            let next = self.0.next_page_param(&page, &param);
             data.pages.push(Arc::new(LoadedPage {
                 data: page,
                 param,

@@ -10,7 +10,7 @@ browser's event loop. Run them with `Browser::run_local` and return an
 owned value.
 
 ```rust,ignore
-use cx_query::Browser;
+use cx_query::runtime::Browser;
 
 // Inside Query::fetch or InfiniteQuery::fetch_page
 let http = ctx.try_get::<reqwest::Client>()?.clone();
@@ -32,6 +32,6 @@ shows how to start and host a GPUI web app.
 
 ## Native only
 
-`Threads`, `block_on`, the Tokio adapter, and file and folder revisions
+`ThreadPool`, `block_on`, the Tokio adapter, and file and folder revisions
 aren't available on the web. Await fetches and call `invalidate` when your
 data changes.

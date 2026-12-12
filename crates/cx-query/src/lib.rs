@@ -9,45 +9,38 @@
 //!
 //! impl Query for Square {
 //!     type Output = u64;
-//!     async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u64> {
-//!         ctx.depends_on(Revision::fixed());
+//!     async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<u64> {
+//!         ctx.depends_on(Source::fixed());
 //!         Ok(self.0 * self.0)
 //!     }
 //! }
 //!
 //! let client = Client::builder().build();
 //! # #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-//! assert_eq!(*cx_query::block_on(client.fetch(Square(3))).unwrap(), 9);
+//! assert_eq!(*cx_query::runtime::block_on(client.fetch(Square(3))).unwrap(), 9);
 //! ```
 //!
 //! One fetch runs per key at a time and every caller of that key shares it.
 //! Freshness follows TanStack Query's stale time and invalidation; a
-//! check of an entry whose fetch named its sources ([`Revision`]) reads
+//! check of an entry whose fetch named its sources ([`Source`]) reads
 //! them again and fetches only when one moved.
 
 mod client;
 mod ctx;
+pub mod error;
 mod fetched;
 mod flight;
 mod infinite;
 mod options;
-mod revision;
-mod runtime;
+pub mod runtime;
+mod source;
 
-pub use client::{
-    Client, ClientBuilder, Cycle, DependencyFailed, Failure, FetchPanicked, Id, Observer,
-    QueryReset,
-};
-pub use ctx::{FetchCtx, MissingDependency};
+pub use client::{Client, ClientBuilder, Observer, QueryId};
+pub use ctx::FetchContext;
 pub use fetched::{Data, Fetched};
-pub use infinite::{Infinite, InfiniteData, InfiniteQuery, NextPageResult};
+pub use infinite::{Infinite, InfiniteData, InfiniteQuery, NextPage};
 pub use options::{GcTime, Interval, Options, Retry, StaleTime};
-pub use revision::Revision;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use runtime::Browser;
-pub use runtime::{BoxFuture, Runtime};
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub use runtime::{Threads, block_on};
+pub use source::Source;
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -56,8 +49,11 @@ use std::hash::Hash;
 pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     type Output: Send + Sync + 'static;
 
-    /// Fetch the data. An error from [`FetchCtx::query`] passes up with `?`.
-    fn fetch(&self, ctx: &FetchCtx) -> impl Future<Output = anyhow::Result<Self::Output>> + Send;
+    /// Fetch the data. An error from [`FetchContext::query`] passes up with `?`.
+    fn fetch(
+        &self,
+        ctx: &FetchContext,
+    ) -> impl Future<Output = anyhow::Result<Self::Output>> + Send;
 
     /// How fresh this query's data stays; a field left `None` takes the
     /// client's.
@@ -82,8 +78,8 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 pub mod prelude {
     pub use crate::Fetched::{self, Failed, Loading, Ready};
     pub use crate::{
-        Client, FetchCtx, GcTime, Infinite, InfiniteData, InfiniteQuery, NextPageResult, Options,
-        Query, Revision, StaleTime,
+        Client, FetchContext, GcTime, Infinite, InfiniteData, InfiniteQuery, NextPage, Options,
+        Query, Source, StaleTime,
     };
 }
 

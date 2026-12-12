@@ -10,7 +10,7 @@ A read gives one of three states.
 - `Failed(error)`: the fetch failed and there's no earlier output.
 
 When a refresh fails, views keep showing the last good result as
-`Ready`. `data.error()` returns the refresh error and `data.refreshing()`
+`Ready`. `data.error()` returns the refresh error and `data.is_refreshing()`
 tells you a newer fetch is running.
 
 ## One error hook
@@ -19,7 +19,7 @@ The client reports each failed fetch once, however many views show it.
 
 ```rust,ignore
 let client = Client::builder()
-    .on_error(|failure| log::warn!("{}: {}", failure.query, failure.error))
+    .on_error(|failure| log::warn!("{}: {}", failure.query(), failure.error()))
     .build();
 ```
 
@@ -28,8 +28,8 @@ where you can show a toast.
 
 ```rust,ignore
 cx_query_gpui::on_error(cx, |failure, cx| {
-    if failure.kept_output {
-        show_toast(&failure.error, cx);
+    if failure.kept_output() {
+        show_toast(failure.error(), cx);
     }
 });
 ```
@@ -55,8 +55,8 @@ fn options(&self) -> Options {
 
 ## Panics and cycles
 
-If a fetch panics, its callers get a `FetchPanicked` error. A fetch that
-waits on itself through other queries fails with a `Cycle` error naming
+If a fetch panics, its callers get a `PanicError` error. A fetch that
+waits on itself through other queries fails with a `CycleError` naming
 the chain.
 
 From `client.fetch`, use `error.chain()` to find the original transport,

@@ -1,7 +1,8 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
+use cx_query::Retry;
 use cx_query::prelude::*;
-use cx_query::{Browser, Retry};
+use cx_query::runtime::Browser;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +28,7 @@ impl InfiniteQuery for Feed {
         1
     }
 
-    async fn fetch_page(&self, ctx: &FetchCtx, page: &u32) -> anyhow::Result<Page> {
+    async fn fetch_page(&self, ctx: &FetchContext, page: &u32) -> anyhow::Result<Page> {
         let http = ctx.try_get::<reqwest::Client>()?.clone();
         let page = *page;
         Browser::run_local(async move {
@@ -48,7 +49,7 @@ impl InfiniteQuery for Feed {
         .await
     }
 
-    fn get_next_page_param(&self, page: &Page, _: &u32) -> Option<u32> {
+    fn next_page_param(&self, page: &Page, _: &u32) -> Option<u32> {
         page.next
     }
 }
@@ -65,7 +66,7 @@ async fn fetches_and_caches_pages_through_the_browser() {
     assert!(first.has_next_page());
 
     let next = client.fetch_next_page(&key).await.unwrap();
-    assert!(matches!(next, NextPageResult::Appended(_)));
+    assert!(matches!(next, NextPage::Appended(_)));
     assert_eq!(
         next.data()
             .pages()
@@ -76,7 +77,7 @@ async fn fetches_and_caches_pages_through_the_browser() {
     assert!(Arc::ptr_eq(next.data(), &client.peek(&key).unwrap()));
     assert!(matches!(
         client.fetch_next_page(&key).await.unwrap(),
-        NextPageResult::End(_)
+        NextPage::End(_)
     ));
 }
 
@@ -97,7 +98,7 @@ impl Query for RetryOnce {
         }
     }
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<usize> {
         let attempts = ctx.try_get::<AtomicUsize>()?.fetch_add(1, Ordering::SeqCst) + 1;
         anyhow::ensure!(attempts > 1, "retry once on the browser timer");
         Ok(attempts)

@@ -1,5 +1,7 @@
+use crate::Retry;
+use crate::error::CycleError;
 use crate::prelude::*;
-use crate::{Cycle, Retry, block_on};
+use crate::runtime::block_on;
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::path::PathBuf;
@@ -20,7 +22,7 @@ struct ResetGate {
 impl Query for ResetSource {
     type Output = usize;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         let gate = ctx.try_get::<ResetGate>()?;
         let attempt = gate.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt == 1 {
@@ -37,7 +39,7 @@ struct FirstDependent;
 impl Query for FirstDependent {
     type Output = usize;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         Ok(*ctx.query(ResetSource).await?)
     }
 }
@@ -120,7 +122,7 @@ struct Slow(u32);
 impl Query for Slow {
     type Output = u32;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u32> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<u32> {
         ctx.get::<Counts>().add(self);
         std::thread::sleep(Duration::from_millis(30));
         Ok(self.0 * 2)
@@ -137,12 +139,12 @@ fn concurrent_callers_of_one_key_share_one_fetch() {
             std::thread::spawn(move || *block_on(client.fetch(Slow(21))).unwrap())
         })
         .collect();
-    until("one fetch runs", || client.fetching() == 1);
+    until("one fetch runs", || client.fetching_count() == 1);
     for caller in callers {
         assert_eq!(caller.join().unwrap(), 42);
     }
     assert_eq!(counts.of(&Slow(21)), 1);
-    until("the fetch lands", || client.fetching() == 0);
+    until("the fetch lands", || client.fetching_count() == 0);
     // Fresh until invalidated.
     block_on(client.fetch(Slow(21))).unwrap();
     assert_eq!(counts.of(&Slow(21)), 1);
@@ -161,7 +163,7 @@ struct Names(Arc<Mutex<HashMap<u32, String>>>);
 impl Query for Name {
     type Output = String;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<String> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<String> {
         ctx.get::<Counts>().add(self);
         let names = ctx.get::<Names>().0.lock().unwrap().clone();
         names
@@ -178,10 +180,10 @@ impl Query for Name {
 impl Query for Greeting {
     type Output = String;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<String> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<String> {
         ctx.get::<Counts>().add(self);
         let name = ctx.query(Name(self.0)).await?;
-        ctx.depends_on(Revision::fixed());
+        ctx.depends_on(Source::fixed());
         Ok(format!("hello, {name}"))
     }
 }
@@ -219,7 +221,7 @@ fn an_invalidation_reaches_dependents_and_stops_at_a_same_output() {
         client
             .read(&Greeting(1))
             .data()
-            .is_some_and(|d| !d.refreshing())
+            .is_some_and(|d| !d.is_refreshing())
     });
     assert_eq!(counts.of(&Name(1)), 2);
     assert_eq!(counts.of(&Greeting(1)), 1);
@@ -257,7 +259,7 @@ fn a_failed_dependency_fails_its_dependent_once_and_is_reported_once() {
         })
         .build();
     let heard = reports.clone();
-    client.set_on_error(move |failure| heard.lock().unwrap().push(failure.query.clone()));
+    client.set_on_error(move |failure| heard.lock().unwrap().push(failure.query().to_owned()));
     let error = block_on(client.fetch(Greeting(7))).unwrap_err();
     assert!(format!("{error:#}").contains("no name 7"), "{error:#}");
     // The name retried itself; the greeting did not retry for it.
@@ -288,7 +290,7 @@ fn a_failed_refresh_keeps_the_output_with_its_error() {
         panic!("a failed refresh keeps the output");
     };
     assert_eq!(*data, "Cy");
-    assert!(!data.refreshing());
+    assert!(!data.is_refreshing());
     // With no output a failure is Failed.
     until("Name(3) fails", || {
         matches!(client.read(&Name(3)), Failed(_))
@@ -301,9 +303,9 @@ struct FileText(PathBuf);
 impl Query for FileText {
     type Output = String;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<String> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<String> {
         ctx.get::<Counts>().add(self);
-        ctx.depends_on(Revision::file(&self.0));
+        ctx.depends_on(Source::file(&self.0));
         Ok(std::fs::read_to_string(&self.0)?)
     }
 }
@@ -337,7 +339,7 @@ enum Loop {
 impl Query for Loop {
     type Output = ();
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<()> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<()> {
         let other = match self {
             Loop::A => Loop::B,
             Loop::B => Loop::A,
@@ -358,7 +360,7 @@ fn a_query_waiting_on_itself_fails_naming_the_chain() {
         text.contains("A -> B -> A") || text.contains("B -> A -> B"),
         "{text}"
     );
-    let _ = Cycle { chain: vec![] };
+    let _ = CycleError { chain: vec![] };
 }
 
 #[test]
@@ -407,10 +409,10 @@ fn peek_starts_nothing_and_failures_say_whether_output_was_kept() {
     let client = named(&counts, &names);
     let kept = Arc::new(Mutex::new(Vec::new()));
     let heard = kept.clone();
-    client.set_on_error(move |failure| heard.lock().unwrap().push(failure.kept_output));
+    client.set_on_error(move |failure| heard.lock().unwrap().push(failure.kept_output()));
 
     assert!(client.peek(&Name(1)).is_none());
-    assert_eq!((counts.of(&Name(1)), client.fetching()), (0, 0));
+    assert_eq!((counts.of(&Name(1)), client.fetching_count()), (0, 0));
 
     // A first fetch fails: nothing kept.
     assert!(block_on(client.fetch(Name(1))).is_err());
@@ -446,7 +448,7 @@ enum Setup {
 impl Query for Setup {
     type Output = ();
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<()> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<()> {
         match self {
             Self::Missing => {
                 ctx.try_get::<u64>()?;
@@ -462,7 +464,9 @@ impl Query for Setup {
 
 #[test]
 fn missing_handles_and_panics_finish_the_fetch() {
-    let client = Client::builder().runtime(crate::Threads::new(1)).build();
+    let client = Client::builder()
+        .runtime(crate::runtime::ThreadPool::new(1))
+        .build();
     let observer = client.clone();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -474,15 +478,15 @@ fn missing_handles_and_panics_finish_the_fetch() {
     let (missing, panic, next) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
     let cause = missing
         .chain()
-        .find_map(|cause| cause.downcast_ref::<crate::MissingDependency>());
+        .find_map(|cause| cause.downcast_ref::<crate::error::MissingHandleError>());
     assert_eq!(cause.unwrap().type_name(), "u64");
     assert!(
         panic
             .chain()
-            .any(|cause| cause.is::<crate::FetchPanicked>())
+            .any(|cause| cause.is::<crate::error::PanicError>())
     );
     assert!(next.is_ok());
-    assert_eq!(observer.fetching(), 0);
+    assert_eq!(observer.fetching_count(), 0);
 }
 
 #[test]
@@ -518,7 +522,7 @@ struct ChangingChild;
 impl Query for ChangingChild {
     type Output = usize;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<usize> {
         let counter = ctx.try_get::<AtomicUsize>()?;
         let value = counter.fetch_add(1, Ordering::SeqCst) + 1;
         anyhow::ensure!(value <= 10, "stop a runaway regression");
@@ -532,7 +536,7 @@ struct Parent;
 impl Query for Parent {
     type Output = usize;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<usize> {
         Ok(*ctx.query(ChangingChild).await?)
     }
 }
@@ -551,7 +555,7 @@ fn a_parent_does_not_refetch_for_a_child_update_it_already_read() {
         client.peek(&Parent).as_deref() == Some(&1)
     });
     client.invalidate(&Parent);
-    until("the invalidation settles", || client.fetching() == 0);
+    until("the invalidation settles", || client.fetching_count() == 0);
     assert_eq!(client.peek(&Parent).as_deref(), Some(&2));
 }
 
@@ -567,7 +571,7 @@ struct PausedParent;
 impl Query for PausedParent {
     type Output = usize;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<usize> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<usize> {
         let value = ctx.query(ChangingChild).await?;
         let gate = ctx.try_get::<ParentGate>()?;
         if gate.executions.fetch_add(1, Ordering::SeqCst) == 1 {
@@ -605,7 +609,7 @@ fn an_in_flight_parent_checks_a_child_invalidated_after_it_read_it() {
     });
     client.invalidate(&ChangingChild);
     finish.try_send(()).unwrap();
-    until("the invalidation settles", || client.fetching() == 0);
+    until("the invalidation settles", || client.fetching_count() == 0);
     assert_eq!(client.peek(&PausedParent).as_deref(), Some(&2));
 }
 
@@ -625,7 +629,7 @@ enum GateQuery {
 impl Query for GateQuery {
     type Output = u32;
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<u32> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<u32> {
         let gates = ctx.try_get::<DependencyGates>()?;
         match self {
             Self::Parent => {

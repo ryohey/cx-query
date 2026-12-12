@@ -13,7 +13,7 @@ struct Answer;
 impl Query for Answer {
     type Output = u32;
 
-    async fn fetch(&self, _: &FetchCtx) -> anyhow::Result<u32> {
+    async fn fetch(&self, _: &FetchContext) -> anyhow::Result<u32> {
         FETCHES.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(10));
         Ok(42)
@@ -89,7 +89,7 @@ fn a_view_observes_only_the_queries_used_in_its_latest_render() {
     cx.update(|_, cx| {
         let client = client(cx);
         client.invalidate(&Answer);
-        assert_eq!(client.fetching(), 0);
+        assert_eq!(client.fetching_count(), 0);
         assert!(
             cx.global::<Queries>()
                 .views
@@ -110,11 +110,11 @@ impl InfiniteQuery for NumberedFeed {
         1
     }
 
-    async fn fetch_page(&self, _: &FetchCtx, page: &u32) -> anyhow::Result<u32> {
+    async fn fetch_page(&self, _: &FetchContext, page: &u32) -> anyhow::Result<u32> {
         Ok(*page)
     }
 
-    fn get_next_page_param(&self, _: &u32, page: &u32) -> Option<u32> {
+    fn next_page_param(&self, _: &u32, page: &u32) -> Option<u32> {
         (*page < 2).then(|| page + 1)
     }
 }
@@ -164,7 +164,7 @@ struct PageGates(std::sync::Mutex<HashMap<PageKey, oneshot::Receiver<()>>>);
 impl Query for PageKey {
     type Output = (u8, u8);
 
-    async fn fetch(&self, ctx: &FetchCtx) -> anyhow::Result<Self::Output> {
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         let gate = ctx.try_get::<PageGates>()?.0.lock().unwrap().remove(self);
         if let Some(gate) = gate {
             gate.await?;
