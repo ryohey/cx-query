@@ -135,15 +135,8 @@ pub trait QueryView {
 
     /// What this view shows of `query` now. The view uses the query until
     /// a `with_queries` render that omits it, and is notified when it changes.
+    /// An infinite list is asked for by its key, `Infinite(query)`.
     fn query<Q: Query>(&mut self, query: Q) -> Fetched<Q::Output>;
-
-    /// Observe an infinite list inside this render's query scope.
-    fn infinite_query<Q: InfiniteQuery>(
-        &mut self,
-        key: &Infinite<Q>,
-    ) -> Fetched<InfiniteData<Q::Page, Q::PageParam>> {
-        self.query(key.clone())
-    }
 
     /// Keep a view's last successful result while a different key loads.
     /// Use a distinct slot per list and include filters or account identity
@@ -296,13 +289,13 @@ pub trait QueryApp {
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>>;
+    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q>>>>;
 
     /// Start an automatic append only if the displayed snapshot is still ready.
     fn request_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+        displayed: &InfiniteData<Q>,
     ) -> bool;
 }
 
@@ -315,7 +308,7 @@ impl QueryApp for App {
     fn fetch_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>> {
+    ) -> Task<anyhow::Result<NextPage<InfiniteData<Q>>>> {
         let fetch = client(self).fetch_next_page(key);
         self.background_executor().spawn(fetch)
     }
@@ -323,7 +316,7 @@ impl QueryApp for App {
     fn request_next_page<Q: InfiniteQuery>(
         &mut self,
         key: &Infinite<Q>,
-        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+        displayed: &InfiniteData<Q>,
     ) -> bool {
         client(self).request_next_page(key, displayed)
     }

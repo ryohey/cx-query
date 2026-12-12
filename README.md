@@ -71,7 +71,7 @@ impl InfiniteQuery for Messages {
 
 `MessageApi` and `MessagePage` are app types. Use one key for the whole
 list, such as `let key = Infinite(Messages(channel_id));`. In GPUI, read
-`cx.infinite_query(&key)` within `cx.with_queries`. On `Ready(data)`,
+`cx.query(key.clone())` within `cx.with_queries`. On `Ready(data)`,
 render `data.pages().flat_map(|page| &page.messages)`.
 
 ```rust,ignore

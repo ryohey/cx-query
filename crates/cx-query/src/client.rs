@@ -929,9 +929,7 @@ impl Client {
     pub fn fetch_next_page<Q: InfiniteQuery>(
         &self,
         key: &Infinite<Q>,
-    ) -> impl Future<Output = anyhow::Result<NextPage<InfiniteData<Q::Page, Q::PageParam>>>>
-    + Send
-    + 'static {
+    ) -> impl Future<Output = anyhow::Result<NextPage<InfiniteData<Q>>>> + Send + 'static {
         let inner = self.inner.clone();
         let key = key.clone();
         async move {
@@ -987,7 +985,7 @@ impl Client {
     pub fn request_next_page<Q: InfiniteQuery>(
         &self,
         key: &Infinite<Q>,
-        displayed: &InfiniteData<Q::Page, Q::PageParam>,
+        displayed: &InfiniteData<Q>,
     ) -> bool {
         let notify = {
             let mut store = self.inner.lock();

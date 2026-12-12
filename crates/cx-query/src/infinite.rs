@@ -69,10 +69,10 @@ impl<T> NextPage<T> {
     }
 }
 
-/// Loaded pages and the parameters that fetched them.
-pub struct InfiniteData<Page, Param> {
-    pages: Vec<Arc<LoadedPage<Page, Param>>>,
-    next: Option<Param>,
+/// Loaded pages of `Q` and the parameters that fetched them.
+pub struct InfiniteData<Q: InfiniteQuery> {
+    pages: Vec<Arc<LoadedPage<Q::Page, Q::PageParam>>>,
+    next: Option<Q::PageParam>,
 }
 
 struct LoadedPage<Page, Param> {
@@ -81,17 +81,19 @@ struct LoadedPage<Page, Param> {
     reads: Reads,
 }
 
-struct Progress<Page, Param> {
-    data: InfiniteData<Page, Param>,
+struct Progress<Q: InfiniteQuery> {
+    data: InfiniteData<Q>,
     remaining: usize,
 }
 
-impl<Page, Param> InfiniteData<Page, Param> {
-    pub fn pages(&self) -> impl ExactSizeIterator<Item = &Page> + DoubleEndedIterator {
+impl<Q: InfiniteQuery> InfiniteData<Q> {
+    pub fn pages(&self) -> impl ExactSizeIterator<Item = &Q::Page> + DoubleEndedIterator {
         self.pages.iter().map(|page| &page.data)
     }
 
-    pub fn page_params(&self) -> impl ExactSizeIterator<Item = &Param> + DoubleEndedIterator {
+    pub fn page_params(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &Q::PageParam> + DoubleEndedIterator {
         self.pages.iter().map(|page| &page.param)
     }
 
@@ -100,7 +102,7 @@ impl<Page, Param> InfiniteData<Page, Param> {
     }
 }
 
-impl<Page, Param> Data<InfiniteData<Page, Param>> {
+impl<Q: InfiniteQuery> Data<InfiniteData<Q>> {
     pub fn is_fetching_next_page(&self) -> bool {
         self.fetching == Some(FetchKind::NextPage)
     }
@@ -115,7 +117,7 @@ impl<Page, Param> Data<InfiniteData<Page, Param>> {
 }
 
 impl<Q: InfiniteQuery> Query for Infinite<Q> {
-    type Output = InfiniteData<Q::Page, Q::PageParam>;
+    type Output = InfiniteData<Q>;
 
     async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
         let mut progress = ctx.flight.take_retry_state().unwrap_or_else(|| {

@@ -124,7 +124,7 @@ struct FeedView {
 impl Render for FeedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         cx.with_queries(|cx| {
-            if let Ready(data) = cx.infinite_query(&Infinite(NumberedFeed)) {
+            if let Ready(data) = cx.query(Infinite(NumberedFeed)) {
                 self.pages = data.pages().copied().collect();
             }
             div().child(format!("{:?}", self.pages))

@@ -29,13 +29,14 @@ impl InfiniteQuery for Messages {
 }
 ```
 
-Wrap it in `Infinite` to get the key for the whole list. In GPUI, read it
-with `cx.infinite_query(&key)` inside `cx.with_queries`.
+Wrap it in `Infinite` to get the key for the whole list. It is an
+ordinary query key: in GPUI, read it with `cx.query(key.clone())` inside
+`cx.with_queries`.
 
 ```rust,ignore
 let key = Infinite(Messages(channel_id));
 
-cx.with_queries(|cx| match cx.infinite_query(&key) {
+cx.with_queries(|cx| match cx.query(key.clone()) {
     Loading => loading_rows(8),
     Ready(data) => list(data.pages().flat_map(|page| &page.messages)),
     Failed(error) => error_state(error),

@@ -38,7 +38,7 @@ struct FeedView(mpsc::UnboundedSender<Vec<u32>>);
 impl Render for FeedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         cx.with_queries(|cx| {
-            if let Ready(data) = cx.infinite_query(&Infinite(Feed)) {
+            if let Ready(data) = cx.query(Infinite(Feed)) {
                 let _ = self.0.unbounded_send(data.pages().copied().collect());
             }
             div()

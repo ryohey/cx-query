@@ -105,7 +105,7 @@ fn until(mut check: impl FnMut() -> bool) {
     }
 }
 
-fn values(data: &InfiniteData<Page, &'static str>) -> Vec<&'static str> {
+fn values(data: &InfiniteData<Feed>) -> Vec<&'static str> {
     data.pages().map(|page| page.value).collect()
 }
 
