@@ -1,7 +1,7 @@
 [package]
 name = "cx-query"
 description = "Typed data queries with shared fetches, caching, and refresh, modeled on TanStack Query"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 readme.workspace = true
