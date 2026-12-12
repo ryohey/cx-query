@@ -3,6 +3,7 @@
 [Introduction](introduction.md)
 
 - [Getting started](getting-started.md)
+- [Coming from TanStack Query](from-tanstack.md)
 
 # Guide
 

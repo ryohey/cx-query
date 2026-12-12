@@ -67,13 +67,14 @@ and command-line tools.
   don't multiply at each level.
 - **Cycles are found with a wait-for table**, which also catches two
   fetches joining each other across threads.
-- **No mutations.** Writes are app code followed by an invalidation.
+- **No mutation hook.** Writes are app code in a listener, followed by
+  `invalidate`, `reset`, or `set` for an optimistic update.
 
 ## Compared with similar libraries
 
 | Library | Took | Left |
 | --- | --- | --- |
-| TanStack Query | Stale and gc time, invalidation, triggers, retries, one error hook, infinite queries, the defaults | String-array keys, `mutate` |
+| TanStack Query | Stale and gc time, invalidation, triggers, retries, one error hook, infinite queries, `setQueryData`, the defaults | String-array keys, `useMutation` |
 | SWR | Keeping the old value when the new one is equal | `mutate` returned to the view |
 | Riverpod | Arguments as the key, dependencies from what a fetch reads, no retry for a dependency's failure | Code generation for keys |
 | Salsa | Recorded dependencies, checking before recomputing, backdating, cycle detection | Durability, a global revision counter |
@@ -81,7 +82,6 @@ and command-line tools.
 
 ## Not yet
 
-- Mutations and optimistic updates
 - Progress for long fetches
 - Keeping results on disk across launches
 - Skipping checks of data that rarely changes (Salsa's durability)

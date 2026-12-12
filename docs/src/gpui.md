@@ -48,6 +48,7 @@ start a fetch the user never asked for.
 | `cx.fetch(q)` | Get a `Task` of the output, fetching if stale |
 | `client.prefetch(q)` | Start a fetch early and keep the entry |
 | `client.invalidate(&q)` | Mark a key stale after a write |
+| `client.set(&q, output)` | Put a value you already have under its key |
 
 Get the client with `cx_query_gpui::client(cx)`.
 

@@ -421,7 +421,8 @@ cx-query.
   saved again with the same content then changes nothing downstream.
 - **Data the app writes is not a query.** A library the app itself
   appends to and saves (a list of generated items, with ids the app hands
-  out) is app state; it needs mutations, which cx-query does not have.
+  out) is app state, not a query: keep it in the app and `set` or
+  invalidate the queries that read it.
 
 ## Options
 
@@ -598,8 +599,13 @@ client.invalidate(&Timeline::Latest);
 ```
 
 Writing data touches the app's own state, where there is no single right
-answer yet, so the library stays out of it. An optimistic update
-(TanStack's `setQueryData`) can be added once a real use needs it.
+answer, so the library stays out of the write itself. What it does have
+is the cache side of a write: `set` puts a value under its key (TanStack's
+`setQueryData`) and returns the one it replaced, for an optimistic update
+and its rollback, and `peek_all` finds a value another query already
+holds. A client like Bluesky's, where one post sits in many feeds at once,
+keeps the user's likes in app state drawn over the fetched data instead
+of rewriting every feed.
 
 ## Failures
 
@@ -818,7 +824,7 @@ and nests one level deeper.
 
 | Library | Took | Left |
 |---|---|---|
-| TanStack Query | stale time, gc time, invalidation, triggers (mount, focus, interval), retries backing off, a started fetch finishing, one error hook (v5), `isFetching`, `getQueryData`, the defaults | string-array keys and their hashing, `mutate` |
+| TanStack Query | stale time, gc time, invalidation, triggers (mount, focus, interval), retries backing off, a started fetch finishing, one error hook (v5), `isFetching`, `getQueryData`, `setQueryData`, infinite queries, the defaults | string-array keys and their hashing, `useMutation` |
 | SWR | returning the old reference when the value is equal | `mutate` returned to the view, a cache that grows without bound, a 2 s dedup window after a fetch |
 | Riverpod | arguments as the key, dependencies from `watch`, a dependent not retrying its dependency's failure, notifying only on change | code generation for keys |
 | Salsa | recorded dependencies, the check before computing again, backdating, cycle detection by a wait-for graph | durability (for now), a global revision counter |
@@ -837,7 +843,7 @@ and nests one level deeper.
   disposing.
 - **Freshness is TanStack's** stale time and invalidation. SWR's style,
   where the hook returns a `mutate` for the view to call, did not fit.
-- **Revisions as ETags**, checked only when a trigger fires, and only for
+- **Sources as ETags**, checked only when a trigger fires, and only for
   entries in use; unused entries are checked when next asked for.
 - **Invalidation walks dependencies** and stops at an equal output.
 - **Cycles by a wait-for table.**
@@ -846,10 +852,8 @@ and nests one level deeper.
 
 ### Left out for now
 
-- **Mutations.** Writes are the app's code followed by an invalidation.
-- **Infinite and paged queries.**
-- **Keeping the previous key's data** while a new key loads
-  (`keepPreviousData`).
+- **A mutation hook.** Writes are the app's code followed by an
+  invalidation, a reset, or a `set`.
 - **Durability** (Salsa): skipping checks of data that rarely changes.
   Data read from an install changes rarely, so it may pay; measure the
   check's cost first.

@@ -59,6 +59,9 @@ time something asks for them.
 | `client.invalidate_all::<Q>()` | Every key of type `Q` |
 | `client.invalidate_where(\|q: &Q\| ..)` | The keys of type `Q` that match |
 
+`reset`, `reset_all`, and `reset_where` take the same keys and drop the
+cached output instead, so an infinite list starts again at its first page.
+
 ```rust,ignore
 api.post_message(text).await?;
 client.invalidate(&Timeline::Latest);
@@ -68,6 +71,22 @@ An invalidation also reaches the queries that awaited the marked one. If
 a refetch comes back equal (see `Query::same`), it stops there. An
 invalidation that arrives during a fetch lets that fetch finish, marks
 its output stale, and fetches again.
+
+## Put a value in the cache
+
+When you already have the data, such as a post opened from a feed or the
+profile your write just returned, put it under its key:
+
+```rust,ignore
+client.set(&Post(uri), post);
+```
+
+Views asking for it redraw, and the queries that read it are checked. A
+fetch in flight for that key is superseded and its waiters get the value
+you set. `set` returns the output it replaced, so an optimistic update
+can put it back if the write fails. To find a value that another query
+already holds, `client.peek_all::<Q>()` lists every cached output of a
+type.
 
 ## Keep entries in memory
 

@@ -19,7 +19,9 @@ the data comes from. Views render the result and keep their own edits
 and selections.
 
 Inspired by [TanStack Query](https://tanstack.com/query/). The same query
-runs in a GUI, a command-line tool, or a test.
+runs in a GUI, a command-line tool, or a test. If you know TanStack Query,
+[Coming from TanStack Query](https://ryohey.github.io/cx-query/from-tanstack.html)
+maps its names to the ones here.
 
 ## In a GPUI view
 

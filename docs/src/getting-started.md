@@ -89,6 +89,8 @@ subscription for the query.
 
 ## Next
 
+- [Coming from TanStack Query](from-tanstack.md) maps `useQuery`,
+  `setQueryData`, and the rest to their names here.
 - [Writing queries](queries.md) covers keys, app clients, and
   dependencies between queries.
 - The [HTTP example](https://github.com/ryohey/cx-query/blob/main/crates/cx-query/examples/http.rs)
