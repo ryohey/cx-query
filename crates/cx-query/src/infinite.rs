@@ -33,7 +33,7 @@ pub trait InfiniteQuery: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     ) -> Option<Self::PageParam>;
 
     fn options(&self) -> Options {
-        Options::INHERIT
+        Options::new()
     }
 
     /// Retain at most this many pages, dropping the oldest on append.

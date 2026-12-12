@@ -27,7 +27,7 @@ let data: TodoData = response.error_for_status()?.json().await?;
 ```
 
 If your API client retries on its own, set
-`Options { retry: Some(Retry::NEVER), ..Options::INHERIT }` on the query.
+`Options::new().retry(Retry::NEVER)` on the query.
 
 ## reqwest on Tokio
 

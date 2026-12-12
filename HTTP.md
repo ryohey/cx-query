@@ -40,7 +40,7 @@ let data: TodoData = response.error_for_status()?.json().await?;
 
 This example reports the response metadata and propagates HTTP errors.
 If your API client owns retries, set the query's
-`Options { retry: Some(Retry::NEVER), ..Options::INHERIT }` so the query
+`Options::new().retry(Retry::NEVER)` so the query
 layer uses that policy. See the [reqwest response API](https://docs.rs/reqwest/latest/reqwest/struct.Response.html).
 
 ## Use reqwest on Tokio

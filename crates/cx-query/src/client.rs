@@ -282,7 +282,7 @@ async fn run<Q: Query>(inner: Arc<Inner>, id: QueryId, flight: Arc<Flight>) {
                     || error.is::<MissingHandleError>()
                     || error.is::<CycleError>()
                     || error.is::<ResetError>()
-                    || attempt >= retry.times
+                    || attempt >= retry.attempts()
                     || !flight.wanted();
                 if last {
                     inner.fail(id, &flight, error);

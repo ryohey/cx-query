@@ -93,15 +93,11 @@ impl Counts {
 fn client(counts: &Counts) -> Client {
     Client::builder()
         .provide(counts.clone())
-        .defaults(Options {
-            stale_time: Some(StaleTime::Never),
-            retry: Some(Retry {
-                times: 2,
-                first: Duration::from_millis(1),
-                most: Duration::from_millis(4),
-            }),
-            ..Options::INHERIT
-        })
+        .defaults(
+            Options::new()
+                .stale_time(StaleTime::Never)
+                .retry(Retry::times(2).backoff(Duration::from_millis(1), Duration::from_millis(4))),
+        )
         .build()
 }
 
@@ -192,11 +188,11 @@ fn named(counts: &Counts, names: &Names) -> Client {
     Client::builder()
         .provide(counts.clone())
         .provide(names.clone())
-        .defaults(Options {
-            stale_time: Some(StaleTime::Never),
-            retry: Some(Retry::NEVER),
-            ..Options::INHERIT
-        })
+        .defaults(
+            Options::new()
+                .stale_time(StaleTime::Never)
+                .retry(Retry::NEVER),
+        )
         .build()
 }
 
@@ -249,14 +245,10 @@ fn a_failed_dependency_fails_its_dependent_once_and_is_reported_once() {
     let client = Client::builder()
         .provide(counts.clone())
         .provide(names.clone())
-        .defaults(Options {
-            retry: Some(Retry {
-                times: 2,
-                first: Duration::from_millis(1),
-                most: Duration::from_millis(1),
-            }),
-            ..Options::INHERIT
-        })
+        .defaults(
+            Options::new()
+                .retry(Retry::times(2).backoff(Duration::from_millis(1), Duration::from_millis(1))),
+        )
         .build();
     let heard = reports.clone();
     client.set_on_error(move |failure| heard.lock().unwrap().push(failure.query().to_owned()));
@@ -368,10 +360,7 @@ fn entries_past_the_capacity_go_least_recently_used_first() {
     let counts = Counts::default();
     let client = Client::builder()
         .provide(counts.clone())
-        .defaults(Options {
-            stale_time: Some(StaleTime::Never),
-            ..Options::INHERIT
-        })
+        .defaults(Options::new().stale_time(StaleTime::Never))
         .capacity(1)
         .build();
     block_on(client.fetch(Slow(1))).unwrap();
@@ -384,23 +373,19 @@ fn entries_past_the_capacity_go_least_recently_used_first() {
 
 #[test]
 fn options_take_the_nearer_level() {
-    let query = Options {
-        stale_time: Some(StaleTime::After(Duration::from_secs(30))),
-        ..Options::INHERIT
-    };
-    let client = Options {
-        stale_time: Some(StaleTime::Never),
-        gc_time: Some(GcTime::Never),
-        ..Options::INHERIT
-    };
-    let all = query.over(client).over(Options::LIBRARY);
-    assert_eq!(
-        all.stale_time,
-        Some(StaleTime::After(Duration::from_secs(30)))
-    );
-    assert_eq!(all.gc_time, Some(GcTime::Never));
-    assert_eq!(all.refetch_on_focus, Some(true));
+    let query = Options::new().stale_time(StaleTime::After(Duration::from_secs(30)));
+    let client = Options::new()
+        .stale_time(StaleTime::Never)
+        .gc_time(GcTime::Never);
+    let all = query.over(client).resolve();
+    assert_eq!(all.stale_time, StaleTime::After(Duration::from_secs(30)));
+    assert_eq!(all.gc_time, GcTime::Never);
+    assert!(all.refetch_on_focus);
+    assert_eq!(all.retry, Retry::default());
     assert_eq!(Retry::NEVER.delay(3), Duration::ZERO);
+    let retry = Retry::default();
+    assert_eq!(retry.delay(0), Duration::from_secs(1));
+    assert_eq!(retry.delay(9), Duration::from_secs(30));
 }
 
 #[test]
@@ -545,10 +530,7 @@ impl Query for Parent {
 fn a_parent_does_not_refetch_for_a_child_update_it_already_read() {
     let client = Client::builder()
         .provide(AtomicUsize::new(0))
-        .defaults(Options {
-            retry: Some(Retry::NEVER),
-            ..Options::INHERIT
-        })
+        .defaults(Options::new().retry(Retry::NEVER))
         .build();
     let _observer = client.observe(&Parent, || {});
     until("the parent has its first output", || {
@@ -593,11 +575,11 @@ fn an_in_flight_parent_checks_a_child_invalidated_after_it_read_it() {
             read,
             finish: may_finish,
         })
-        .defaults(Options {
-            retry: Some(Retry::NEVER),
-            stale_time: Some(StaleTime::Never),
-            ..Options::INHERIT
-        })
+        .defaults(
+            Options::new()
+                .retry(Retry::NEVER)
+                .stale_time(StaleTime::Never),
+        )
         .build();
     let _observer = client.observe(&PausedParent, || {});
     until("the parent has its first output", || {
@@ -666,10 +648,7 @@ fn a_dropped_dependency_wait_is_not_a_cycle() {
     let (child_polled_parent, polled_parent) = async_channel::bounded(1);
     let (finish_parent, parent_may_finish) = async_channel::bounded(1);
     let client = Client::builder()
-        .defaults(Options {
-            retry: Some(Retry::NEVER),
-            ..Options::INHERIT
-        })
+        .defaults(Options::new().retry(Retry::NEVER))
         .provide(DependencyGates {
             dropped_child_wait,
             child_may_query_parent,

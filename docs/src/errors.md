@@ -49,7 +49,7 @@ folder exists, or when your API client already retries.
 
 ```rust,ignore
 fn options(&self) -> Options {
-    Options { retry: Some(Retry::NEVER), ..Options::INHERIT }
+    Options::new().retry(Retry::NEVER)
 }
 ```
 

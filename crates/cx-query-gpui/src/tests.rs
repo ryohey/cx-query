@@ -49,10 +49,7 @@ fn a_view_observes_only_the_queries_used_in_its_latest_render() {
         init(
             cx,
             Client::builder()
-                .defaults(Options {
-                    stale_time: Some(StaleTime::Never),
-                    ..Options::INHERIT
-                })
+                .defaults(Options::new().stale_time(StaleTime::Never))
                 .build(),
         )
     });

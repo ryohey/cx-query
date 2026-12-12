@@ -88,14 +88,8 @@ impl Query for RetryOnce {
     type Output = usize;
 
     fn options(&self) -> Options {
-        Options {
-            retry: Some(Retry {
-                times: 1,
-                first: Duration::from_millis(20),
-                most: Duration::from_millis(20),
-            }),
-            ..Options::INHERIT
-        }
+        Options::new()
+            .retry(Retry::times(1).backoff(Duration::from_millis(20), Duration::from_millis(20)))
     }
 
     async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<usize> {

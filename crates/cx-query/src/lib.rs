@@ -58,7 +58,7 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     /// How fresh this query's data stays; a field left `None` takes the
     /// client's.
     fn options(&self) -> Options {
-        Options::INHERIT
+        Options::new()
     }
 
     /// Whether a fetched output is the one already kept, so nothing

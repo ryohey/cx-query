@@ -53,13 +53,15 @@ and command-line tools.
 - **TanStack Query's defaults.** Someone coming from TanStack can predict
   what cx-query does, and its docs apply. Apps state their own policy on
   the client, and queries state what's true of their data.
-- **Options are `Option`s.** "Not set" and "set to the default" stay
-  apart, so you can tell whether a query overrides the client.
+- **Options are set, or left to the level below.** "Not set" and "set
+  to the default" stay apart, so you can tell whether a query overrides
+  the client. They are set with chained methods, so new options can be
+  added without breaking code that builds them.
 - **Three states.** A failed refresh stays `Ready` with the old data, and
   failures go to one hook. TanStack Query v5 removed per-view `onError` for
   the same reason: three views would raise three toasts.
-- **Revisions work like ETags.** Stale time says when to check. The
-  revision says whether to fetch.
+- **Sources work like ETags.** Stale time says when to check. A source's
+  stamp says whether to fetch.
 - **Invalidation follows dependencies** and stops at an equal output.
 - **Dependents don't retry** their dependency's failures, so retries
   don't multiply at each level.

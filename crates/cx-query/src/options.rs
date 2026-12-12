@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+/// How long fetched data counts as fresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaleTime {
     /// Stale this long after it was fetched or checked.
@@ -11,6 +12,7 @@ pub enum StaleTime {
     Never,
 }
 
+/// How long an entry no view uses is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GcTime {
     /// Dropped this long after no view asks for it.
@@ -19,74 +21,153 @@ pub enum GcTime {
     Never,
 }
 
+/// How often entries in use are checked regardless of their stale time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interval {
     Off,
     Every(Duration),
 }
 
-/// Attempts after a failure, `min(first × 2ⁿ, most)` apart.
+/// Attempts after a failure, `min(first × 2ⁿ, max)` apart.
+///
+/// ```
+/// use cx_query::Retry;
+/// use std::time::Duration;
+///
+/// let retry = Retry::times(5).backoff(Duration::from_millis(200), Duration::from_secs(10));
+/// # let _ = retry;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retry {
-    pub times: u32,
-    pub first: Duration,
-    pub most: Duration,
+    times: u32,
+    first: Duration,
+    max: Duration,
 }
 
 impl Retry {
-    pub const NEVER: Retry = Retry {
-        times: 0,
-        first: Duration::ZERO,
-        most: Duration::ZERO,
-    };
+    /// No retries: a failure is final.
+    pub const NEVER: Retry = Retry::times(0).backoff(Duration::ZERO, Duration::ZERO);
+
+    /// `times` attempts after a failure, 1 s apart at first and at most
+    /// 30 s apart.
+    pub const fn times(times: u32) -> Self {
+        Self {
+            times,
+            first: Duration::from_secs(1),
+            max: Duration::from_secs(30),
+        }
+    }
+
+    /// The delay before the first retry, doubling up to `max`.
+    pub const fn backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.first = first;
+        self.max = max;
+        self
+    }
+
+    pub(crate) fn attempts(&self) -> u32 {
+        self.times
+    }
 
     pub(crate) fn delay(&self, attempt: u32) -> Duration {
         self.first
             .saturating_mul(1u32.checked_shl(attempt).unwrap_or(u32::MAX))
-            .min(self.most)
+            .min(self.max)
     }
 }
 
-/// Options at one level; a field left `None` takes the level below's.
+/// TanStack Query's: three times, `min(1 s × 2ⁿ, 30 s)` apart.
+impl Default for Retry {
+    fn default() -> Self {
+        Self::times(3)
+    }
+}
+
+/// Options at one level, set with chained methods; what is left unset
+/// takes the level below's: a query's, the client's, then the library's
+/// (TanStack Query's defaults).
+///
+/// ```
+/// use cx_query::{Options, Retry, StaleTime};
+/// use std::time::Duration;
+///
+/// const SETTINGS: Options = Options::new()
+///     .stale_time(StaleTime::After(Duration::from_secs(30)))
+///     .retry(Retry::NEVER);
+/// # let _ = SETTINGS;
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    pub stale_time: Option<StaleTime>,
-    pub gc_time: Option<GcTime>,
-    /// A stale entry is checked when a view starts asking for it.
-    pub refetch_on_use: Option<bool>,
-    /// Stale entries in use are checked when the app's window is focused.
-    pub refetch_on_focus: Option<bool>,
-    /// Entries in use are checked this often.
-    pub refetch_interval: Option<Interval>,
-    pub retry: Option<Retry>,
+    stale_time: Option<StaleTime>,
+    gc_time: Option<GcTime>,
+    refetch_on_use: Option<bool>,
+    refetch_on_focus: Option<bool>,
+    refetch_interval: Option<Interval>,
+    retry: Option<Retry>,
 }
 
 impl Options {
-    pub const INHERIT: Options = Options {
-        stale_time: None,
-        gc_time: None,
-        refetch_on_use: None,
-        refetch_on_focus: None,
-        refetch_interval: None,
-        retry: None,
-    };
+    /// Nothing set: every option takes the level below's.
+    pub const fn new() -> Self {
+        Self {
+            stale_time: None,
+            gc_time: None,
+            refetch_on_use: None,
+            refetch_on_focus: None,
+            refetch_interval: None,
+            retry: None,
+        }
+    }
+
+    /// How long fetched data counts as fresh. Library default: zero.
+    pub const fn stale_time(mut self, stale_time: StaleTime) -> Self {
+        self.stale_time = Some(stale_time);
+        self
+    }
+
+    /// How long an entry no view uses is kept. Library default: 5 minutes.
+    pub const fn gc_time(mut self, gc_time: GcTime) -> Self {
+        self.gc_time = Some(gc_time);
+        self
+    }
+
+    /// Whether a stale entry is checked when a view starts asking for it.
+    /// Library default: yes.
+    pub const fn refetch_on_use(mut self, refetch: bool) -> Self {
+        self.refetch_on_use = Some(refetch);
+        self
+    }
+
+    /// Whether stale entries in use are checked when the app's window is
+    /// focused. Library default: yes.
+    pub const fn refetch_on_focus(mut self, refetch: bool) -> Self {
+        self.refetch_on_focus = Some(refetch);
+        self
+    }
+
+    /// How often entries in use are checked. Library default: off.
+    pub const fn refetch_interval(mut self, interval: Interval) -> Self {
+        self.refetch_interval = Some(interval);
+        self
+    }
+
+    /// Attempts after a failure. Library default: [`Retry::default`].
+    pub const fn retry(mut self, retry: Retry) -> Self {
+        self.retry = Some(retry);
+        self
+    }
 
     /// TanStack Query's defaults.
-    pub const LIBRARY: Options = Options {
-        stale_time: Some(StaleTime::After(Duration::ZERO)),
-        gc_time: Some(GcTime::After(Duration::from_secs(5 * 60))),
-        refetch_on_use: Some(true),
-        refetch_on_focus: Some(true),
-        refetch_interval: Some(Interval::Off),
-        retry: Some(Retry {
-            times: 3,
-            first: Duration::from_secs(1),
-            most: Duration::from_secs(30),
-        }),
-    };
+    pub(crate) const LIBRARY: Options = Options::new()
+        .stale_time(StaleTime::After(Duration::ZERO))
+        .gc_time(GcTime::After(Duration::from_secs(5 * 60)))
+        .refetch_on_use(true)
+        .refetch_on_focus(true)
+        .refetch_interval(Interval::Off)
+        .retry(Retry::times(3));
 
     /// These options over `under`'s.
-    pub fn over(self, under: Options) -> Options {
+    pub(crate) fn over(self, under: Options) -> Options {
         Options {
             stale_time: self.stale_time.or(under.stale_time),
             gc_time: self.gc_time.or(under.gc_time),

@@ -87,11 +87,11 @@ fn client(source: Arc<Source>) -> Client {
 }
 
 fn builder(source: Arc<Source>) -> ClientBuilder {
-    Client::builder().provide(source).defaults(Options {
-        stale_time: Some(StaleTime::Never),
-        retry: Some(Retry::NEVER),
-        ..Options::INHERIT
-    })
+    Client::builder().provide(source).defaults(
+        Options::new()
+            .stale_time(StaleTime::Never)
+            .retry(Retry::NEVER),
+    )
 }
 
 fn until(mut check: impl FnMut() -> bool) {
@@ -319,15 +319,11 @@ fn refresh_retry_resumes_at_the_failed_page() {
     source.set(1, "second", "second", Some("third"));
     source.set(1, "third", "third", None);
     let client = builder(source.clone())
-        .defaults(Options {
-            retry: Some(Retry {
-                times: 1,
-                first: Duration::ZERO,
-                most: Duration::ZERO,
-            }),
-            stale_time: Some(StaleTime::Never),
-            ..Options::INHERIT
-        })
+        .defaults(
+            Options::new()
+                .retry(Retry::times(1).backoff(Duration::ZERO, Duration::ZERO))
+                .stale_time(StaleTime::Never),
+        )
         .build();
     let key = Infinite(Feed(1, None));
     for _ in 0..3 {

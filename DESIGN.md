@@ -249,7 +249,7 @@ impl Query for Repos {
     type Output = Vec<Repo>;
 
     fn options(&self) -> Options {
-        Options { stale_time: Some(StaleTime::After(Duration::from_secs(30))), ..Options::INHERIT }
+        Options::new().stale_time(StaleTime::After(Duration::from_secs(30)))
     }
 
     async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Repo>> {
@@ -415,7 +415,7 @@ cx-query.
 - **Existence checks do not retry.** A query that only checks a folder is
   an install fails at once for a wrong folder; with the default retry
   the user would wait seven seconds to see the error. Give it
-  `Options { retry: Some(Retry::NEVER), ..Options::INHERIT }`.
+  `Options::new().retry(Retry::NEVER)`.
 - **Compare outputs that can come back equal.** Implement
   `Query::same(old, new)` (`old == new` for a `PartialEq` output). A file
   saved again with the same content then changes nothing downstream.
@@ -430,7 +430,7 @@ An option is set at three levels; the nearer wins.
 1. **The library's defaults**, listed below. They are TanStack Query's.
 2. **The client's defaults**, for what the app is: `Client::builder().defaults(..)`.
 3. **The query's own**, for what the data is: `Query::options(&self)`. A
-   field left `None` (`Options::INHERIT`) takes the client's.
+   option left unset (`Options::new()` sets none) takes the client's.
 
 | Option | Default | Means |
 |---|---|---|
@@ -438,18 +438,18 @@ An option is set at three levels; the nearer wins.
 | `gc_time` | `After(5 min)` | how long an entry no view asks for is kept; `Never` dropped |
 | `refetch_on_use` | `true` | a stale entry is checked when a view starts asking for it |
 | `refetch_on_focus` | `true` | stale entries in use are checked when the app's window is focused |
-| `refetch_interval` | `None` | entries in use are checked this often |
+| `refetch_interval` | `Off` | entries in use are checked this often |
 | `retry` | 3, backing off | attempts after a failure, `min(1 s × 2ⁿ, 30 s)` apart |
 
 A desktop app reading files changes the client's defaults once:
 
 ```rust
-Client::builder().defaults(Options {
-    stale_time: Some(StaleTime::Never), // fresh until the app reloads
-    gc_time: Some(GcTime::Never),       // kept until the app quits
-    refetch_on_focus: Some(false),
-    ..Options::INHERIT
-})
+Client::builder().defaults(
+    Options::new()
+        .stale_time(StaleTime::Never) // fresh until the app reloads
+        .gc_time(GcTime::Never)       // kept until the app quits
+        .refetch_on_focus(false),
+)
 ```
 
 ### Why TanStack's defaults

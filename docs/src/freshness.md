@@ -22,10 +22,7 @@ A query sets what's true of its data.
 
 ```rust,ignore
 fn options(&self) -> Options {
-    Options {
-        stale_time: Some(StaleTime::After(Duration::from_secs(30))),
-        ..Options::INHERIT
-    }
+    Options::new().stale_time(StaleTime::After(Duration::from_secs(30)))
 }
 ```
 
@@ -33,12 +30,12 @@ A desktop app that reads large folders might set its own policy once on
 the client.
 
 ```rust,ignore
-Client::builder().defaults(Options {
-    stale_time: Some(StaleTime::Never),
-    gc_time: Some(GcTime::Never),
-    refetch_on_focus: Some(false),
-    ..Options::INHERIT
-})
+Client::builder().defaults(
+    Options::new()
+        .stale_time(StaleTime::Never)
+        .gc_time(GcTime::Never)
+        .refetch_on_focus(false),
+)
 ```
 
 The defaults follow TanStack Query on purpose, so its documentation
