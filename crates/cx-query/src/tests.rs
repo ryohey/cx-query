@@ -672,3 +672,53 @@ fn a_dropped_dependency_wait_is_not_a_cycle() {
     assert_eq!(*block_on(parent).unwrap(), 41);
     assert_eq!(*block_on(child).unwrap(), 42);
 }
+
+#[test]
+fn a_set_output_is_read_superseding_a_fetch_and_can_be_put_back() {
+    let (first_started, started) = async_channel::bounded(1);
+    let (finish, first_may_finish) = async_channel::bounded(1);
+    let client = Client::builder()
+        .provide(ResetGate {
+            attempts: AtomicUsize::new(0),
+            first_started,
+            first_may_finish,
+        })
+        .build();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let heard = seen.clone();
+    let _observer = client.observe(&ResetSource, move || {
+        heard.fetch_add(1, Ordering::SeqCst);
+    });
+    until("the first fetch is running", || started.try_recv().is_ok());
+    let mut waiter = Box::pin(client.fetch(ResetSource));
+    let mut poll = Context::from_waker(Waker::noop());
+    assert!(waiter.as_mut().poll(&mut poll).is_pending(), "joins the fetch");
+    assert_eq!(client.set(&ResetSource, 10), None);
+    assert_eq!(*block_on(waiter).unwrap(), 10);
+    assert!(seen.load(Ordering::SeqCst) >= 1);
+    // The superseded fetch lands on nothing.
+    finish.try_send(()).unwrap();
+    assert_eq!(client.peek(&ResetSource).as_deref(), Some(&10));
+    assert_eq!(client.set(&ResetSource, 11).as_deref(), Some(&10));
+    assert_eq!(client.peek(&FirstDependent), None);
+    let mut all = client.peek_all::<ResetSource>();
+    assert_eq!(all.len(), 1);
+    assert_eq!(*all.pop().unwrap().1, 11);
+}
+
+#[test]
+fn reset_all_clears_every_key_of_a_type() {
+    let counts = Counts::default();
+    let client = client(&counts);
+    let names = [Slow(1), Slow(2)];
+    let _observers: Vec<_> = names.iter().map(|q| client.observe(q, || {})).collect();
+    until("both are fetched", || {
+        names.iter().all(|q| client.peek(q).is_some())
+    });
+    client.reset_all::<Slow>();
+    until("both are fetched again", || {
+        names
+            .iter()
+            .all(|q| counts.of(q) == 2 && client.peek(q).is_some())
+    });
+}

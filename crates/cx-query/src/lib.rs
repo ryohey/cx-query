@@ -46,6 +46,11 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 /// A value that names data and fetches it. The value is the key.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a `Query`",
+    label = "a key here must implement `Query`",
+    note = "for a paginated list, implement `InfiniteQuery` and ask for `Infinite(key)`"
+)]
 pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
     type Output: Send + Sync + 'static;
 
@@ -55,7 +60,7 @@ pub trait Query: Clone + Eq + Hash + Debug + Send + Sync + 'static {
         ctx: &FetchContext,
     ) -> impl Future<Output = anyhow::Result<Self::Output>> + Send;
 
-    /// How fresh this query's data stays; a field left `None` takes the
+    /// How fresh this query's data stays; an option left unset takes the
     /// client's.
     fn options(&self) -> Options {
         Options::new()

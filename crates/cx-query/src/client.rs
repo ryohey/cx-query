@@ -1113,6 +1113,64 @@ impl Client {
         self.inner.entry_id(&mut store, query)
     }
 
+    /// The output of every cached query of type `Q`, starting nothing
+    /// (TanStack's `getQueriesData`): find a value another screen already
+    /// fetched, such as a post inside a feed.
+    pub fn peek_all<Q: Query>(&self) -> Vec<(Q, Arc<Q::Output>)> {
+        let store = self.inner.lock();
+        let Some(index) = Inner::index::<Q>(&store) else {
+            return Vec::new();
+        };
+        index
+            .iter()
+            .filter_map(|(query, id)| Some((query.clone(), store.entries.get(id)?.output::<Q>()?)))
+            .collect()
+    }
+
+    /// Put `output` in the cache as `query`'s fresh data (TanStack's
+    /// `setQueryData`): what you already have, such as a post opened from a
+    /// feed, or a value you wrote. Views asking for it redraw, and queries
+    /// that read it are checked. A fetch in flight is superseded: its
+    /// waiters get `output`. Returns the output it replaced, to put back if
+    /// a write fails.
+    pub fn set<Q: Query>(&self, query: &Q, output: Q::Output) -> Option<Arc<Q::Output>> {
+        let (previous, retired, notify) = {
+            let mut store = self.inner.lock();
+            self.inner.sweep(&mut store, None);
+            let id = self.inner.entry_id(&mut store, query);
+            let entry = store.entries.get_mut(&id).expect("an entry made");
+            let previous = entry.output::<Q>();
+            let weight = Q::weight(&output);
+            let old_weight = std::mem::replace(&mut entry.weight, weight);
+            entry.version += 1;
+            let snapshot = Snapshot {
+                output: Arc::new(output),
+                changed: entry.version,
+            };
+            entry.output = Some(snapshot.clone());
+            entry.error = None;
+            entry.checked_at = Some(Instant::now());
+            // No recorded reads: a later check fetches it again.
+            entry.sources.clear();
+            entry.stale = false;
+            entry.again = false;
+            entry.refresh_seen = false;
+            entry.touch(Instant::now());
+            let retired = entry.flight.take().map(|flight| (flight, snapshot));
+            let mut notify: Vec<_> = entry.observers.values().cloned().collect();
+            let dependents: Vec<_> = entry.dependents.iter().copied().collect();
+            store.weight = store.weight - old_weight + weight;
+            store.waits.remove(&id);
+            notify.extend(self.inner.mark(&mut store, dependents));
+            (previous, retired, notify)
+        };
+        if let Some((flight, snapshot)) = retired {
+            flight.finish(Ok(snapshot));
+        }
+        notify.iter().for_each(|observer| observer());
+        previous
+    }
+
     /// Mark `query` stale.
     pub fn invalidate<Q: Query>(&self, query: &Q) {
         self.invalidate_ids(|store| Inner::cached_id(store, query).into_iter().collect());
@@ -1168,6 +1226,30 @@ impl Client {
         }
         drop(discarded);
         notify.iter().for_each(|observer| observer());
+    }
+
+    /// [`Client::reset`] every cached query of type `Q`, such as every feed
+    /// after a post.
+    pub fn reset_all<Q: Query>(&self) {
+        self.reset_where::<Q>(|_| true);
+    }
+
+    /// [`Client::reset`] the cached queries of type `Q` that match. The
+    /// predicate runs outside the cache lock on a snapshot of keys.
+    pub fn reset_where<Q: Query>(&self, matches: impl Fn(&Q) -> bool) {
+        for query in self.keys::<Q>() {
+            if matches(&query) {
+                self.reset(&query);
+            }
+        }
+    }
+
+    fn keys<Q: Query>(&self) -> Vec<Q> {
+        let store = self.inner.lock();
+        Inner::index::<Q>(&store)
+            .into_iter()
+            .flat_map(|index| index.keys().cloned())
+            .collect()
     }
 
     /// Mark every query of type `Q` stale.
