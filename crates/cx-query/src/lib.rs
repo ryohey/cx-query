@@ -1,4 +1,4 @@
-//! Typed, deduplicated queries for the data views show, in the manner of
+//! Typed data queries with shared fetches, caching, and refresh, modeled on
 //! TanStack Query. A query is a value that names data and fetches it:
 //!
 //! ```
