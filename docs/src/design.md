@@ -90,5 +90,5 @@ and command-line tools.
 
 Images go through [peko](https://github.com/ryohey/peko), data through
 cx-query. Both use typed requests, one load per key, and revisions. A
-peko loader can read a catalog from the same query client with
+peko loader can read data from the same query client with
 `block_on(client.fetch(..))` on its own thread.

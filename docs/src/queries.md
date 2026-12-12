@@ -30,11 +30,11 @@ let client = Client::builder()
 ```
 
 ```rust,ignore
-impl Query for Catalog {
-    type Output = Vec<Item>;
+impl Query for UserDetail {
+    type Output = User;
 
-    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Vec<Item>> {
-        ctx.try_get::<CatalogApi>()?.items(self.0).await
+    async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<User> {
+        ctx.try_get::<UserApi>()?.user(self.0).await
     }
 }
 ```

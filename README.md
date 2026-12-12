@@ -38,19 +38,19 @@ works whether the client reads from memory, disk, or the network.
 use cx_query::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Catalog(u64);
+struct UserDetail(u64);
 
-impl Query for Catalog {
-    type Output = Vec<Item>;
+impl Query for UserDetail {
+    type Output = User;
 
     async fn fetch(&self, ctx: &FetchContext) -> anyhow::Result<Self::Output> {
-        ctx.try_get::<CatalogStore>()?.items(self.0).await
+        ctx.try_get::<UserApi>()?.user(self.0).await
     }
 }
 ```
 
-Here `CatalogStore` and `Item` are app types. Pass a shared handle to
-`Client::builder().provide(catalog_store.clone()).build()`. Give each
+Here `UserApi` and `User` are app types. Pass a shared handle to
+`Client::builder().provide(user_api.clone()).build()`. Give each
 session its own query client when credentials determine which data it
 can read.
 
@@ -62,8 +62,8 @@ When an event arrives or a write completes, update your data source
 first and then notify the query client.
 
 ```rust,ignore
-catalog_store.apply(change)?;
-client.invalidate(&Catalog(catalog_id));
+user_api.update_profile(user_id, profile).await?;
+client.invalidate(&UserDetail(user_id));
 ```
 
 Invalidation marks the query stale and checks it again if it's in use.
@@ -72,8 +72,8 @@ events.
 
 ## In a GPUI view
 
-Call `cx.query` with that value inside a `cx.with_queries` render scope.
-Views asking for the same query share its result and redraw when it
+Wrap each view's render in `cx.with_queries` once, then call `cx.query`
+with that value. Views asking for the same query share its result and redraw when it
 changes. See
 [GPUI setup](#gpui-setup) for the dependencies and initialization.
 
@@ -83,9 +83,9 @@ use cx_query_gpui::QueryView;
 use gpui::{ParentElement, div};
 
 // Inside render
-cx.with_queries(|cx| match cx.query(Catalog(self.catalog_id)) {
+cx.with_queries(|cx| match cx.query(UserDetail(self.user_id)) {
     Loading => div().child("Loading…"),
-    Ready(items) => div().child(format!("{} items", items.len())),
+    Ready(user) => div().child(user.name.clone()),
     Failed(error) => div().child(format!("Couldn't load: {error}")),
 })
 ```
