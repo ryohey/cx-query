@@ -6,7 +6,7 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::{StreamExt, pin_mut};
 use gpui::{AppContext, Application, Context, IntoElement, Render, Window, WindowOptions, div};
-use gpui_web::{WebBackendPreference, WebPlatform};
+use gpui_platform_web::{WebBackendPreference, WebPlatform};
 use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen_test::*;
@@ -65,6 +65,7 @@ async fn appending_a_page_redraws_a_gpui_web_view() {
         let _window = launched
             .await
             .expect("GPUI started")
+            .await
             .expect("opened a web window");
 
         assert_eq!(rendered.next().await.unwrap(), [1]);

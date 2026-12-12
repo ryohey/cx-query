@@ -9,3 +9,4 @@ Notable changes to `cx-query` and `cx-query-gpui` are listed here. The format fo
 ### Added
 
 - First release of `cx-query` and `cx-query-gpui`.
+- `cx-query-gpui` builds on the official `gpui` 0.3 crate.

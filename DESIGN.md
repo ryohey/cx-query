@@ -289,7 +289,7 @@ Set up once, when the app starts:
 
 ```rust,ignore
 fn main() {
-    Application::new().run(|cx| {
+    gpui_platform::application().run(|cx| {
         cx_query_gpui::init(cx, client);
         cx_query_gpui::on_error(cx, |failure, cx| show_toast(failure, cx));
         // open windows…

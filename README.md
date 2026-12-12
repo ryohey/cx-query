@@ -185,12 +185,13 @@ to inspect the original transport, decoding, or query error.
 
 ### GPUI setup
 
-The adapter uses the types from the `gpui-pre` package. Add these entries
-to the same dependency table. CI uses `gpui-pre` 0.3.9.
+The adapter uses the official `gpui` crate. Add these entries to the same
+dependency table. `gpui_platform` starts the app on each platform.
 
 ```toml
 cx-query-gpui = "0.1"
-gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui = "0.3"
+gpui_platform = "0.3"
 ```
 
 Call `cx_query_gpui::init(cx, client)` once with your GPUI `App` and the
@@ -208,8 +209,8 @@ Use `Browser::run_local` for browser Fetch futures and other
 JavaScript futures that need to stay on that event loop. See the
 [browser HTTP example](https://github.com/ryohey/cx-query/blob/main/HTTP.md#use-reqwest-in-the-browser).
 
-For GPUI, start your app with the browser platform from the matching
-`gpui-pre-web` release. The same `init`, `cx.query`, and pagination
+For GPUI, start your app with `gpui_platform::application()`, which picks
+the browser platform on this target. The same `init`, `cx.query`, and pagination
 methods work in a browser view. The
 [GPUI Kit WebAssembly guide](https://gpui-kit.com/docs/webassembly/)
 shows how to start and host a GPUI web app.

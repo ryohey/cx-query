@@ -25,8 +25,8 @@ Requests follow the browser's origin policy. With GPUI Web,
 
 ## GPUI in the browser
 
-Start your app with the browser platform from the matching `gpui-pre-web`
-release. `init`, `cx.query`, and pagination work the same way. The
+Start your app with `gpui_platform::application()`, which picks the
+browser platform on this target. `init`, `cx.query`, and pagination work the same way. The
 [GPUI Kit WebAssembly guide](https://gpui-kit.com/docs/webassembly/)
 shows how to start and host a GPUI web app.
 

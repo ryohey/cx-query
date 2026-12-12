@@ -48,17 +48,19 @@ assert_eq!(*nine, 9);
 
 ## Use it in GPUI
 
-Add the adapter. It uses the types from the `gpui-pre` package.
+Add the adapter. It uses the official `gpui` crate, and `gpui_platform`
+starts the app on each platform.
 
 ```toml
 cx-query-gpui = "0.1"
-gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui = "0.3"
+gpui_platform = "0.3"
 ```
 
 Call `init` once when the app starts.
 
 ```rust,ignore
-Application::new().run(|cx| {
+gpui_platform::application().run(|cx| {
     cx_query_gpui::init(cx, Client::new());
     // Open windows
 });

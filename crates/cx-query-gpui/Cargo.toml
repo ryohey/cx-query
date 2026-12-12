@@ -14,13 +14,13 @@ categories = ["gui", "caching", "asynchronous"]
 anyhow = "1"
 cx-query = { path = "../cx-query", version = "0.1" }
 futures = "0.3"
-gpui = { package = "gpui-pre", version = "0.3", default-features = false }
+gpui = { version = "0.3", default-features = false }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
-gpui = { package = "gpui-pre", version = "0.3", default-features = false, features = ["test-support"] }
+gpui = { version = "0.3", default-features = false, features = ["test-support"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
-gpui-web = { package = "gpui-pre-web", version = "=0.3.9", default-features = false }
+gpui_platform_web = { version = "=0.3.0", default-features = false }
 wasm-bindgen-test = "0.3"
 
 [lints]
