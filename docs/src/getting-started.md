@@ -7,7 +7,7 @@ existing Tokio runtime.
 
 ```toml
 [dependencies]
-cx-query = { git = "https://github.com/ryohey/cx-query.git" }
+cx-query = "0.1"
 anyhow = "1"
 ```
 
@@ -51,7 +51,7 @@ assert_eq!(*nine, 9);
 Add the adapter. It uses the types from the `gpui-pre` package.
 
 ```toml
-cx-query-gpui = { git = "https://github.com/ryohey/cx-query.git" }
+cx-query-gpui = "0.1"
 gpui = { package = "gpui-pre", version = "=0.3.9" }
 ```
 

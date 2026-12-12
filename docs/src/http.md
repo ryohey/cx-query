@@ -34,7 +34,7 @@ If your API client retries on its own, set
 Enable cx-query's `tokio` feature and pass your runtime's handle.
 
 ```toml
-cx-query = { git = "https://github.com/ryohey/cx-query.git", features = ["tokio"] }
+cx-query = { version = "0.1", features = ["tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "time"] }
 ```

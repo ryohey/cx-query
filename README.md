@@ -147,7 +147,7 @@ session its own query client when credentials determine which data it
 can read.
 
 The same pattern works with reqwest and generated API clients. See
-[HTTP clients and middleware](HTTP.md) for authorization, response
+[HTTP clients and middleware](https://github.com/ryohey/cx-query/blob/main/HTTP.md) for authorization, response
 headers, rate limits, and Tokio setup.
 
 When an event arrives or a write completes, update your data source
@@ -164,7 +164,7 @@ events.
 
 ## Try it
 
-Run the [HTTP example](crates/cx-query/examples/http.rs) to fetch typed
+Run the [HTTP example](https://github.com/ryohey/cx-query/blob/main/crates/cx-query/examples/http.rs) to fetch typed
 JSON from an API and download an image through one shared reqwest client.
 
 ```sh
@@ -178,7 +178,7 @@ feature to use an existing Tokio runtime with async reqwest.
 
 ```toml
 [dependencies]
-cx-query = { git = "https://github.com/ryohey/cx-query.git", features = ["tokio"] }
+cx-query = { version = "0.1", features = ["tokio"] }
 anyhow = "1"
 bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -186,7 +186,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "time"] }
 ```
 
-Copy the [runnable example](crates/cx-query/examples/http.rs) into
+Copy the [runnable example](https://github.com/ryohey/cx-query/blob/main/crates/cx-query/examples/http.rs) into
 `src/main.rs`, or use an application client you already have. With the
 Tokio feature, its runtime handle implements `cx_query::Runtime`.
 
@@ -213,8 +213,8 @@ to inspect the original transport, decoding, or query error.
 
 | Crate | Use it for |
 | --- | --- |
-| [`cx-query`](crates/cx-query) | The query client, cache, dependency tracking, and runtime |
-| [`cx-query-gpui`](crates/cx-query-gpui) | Read queries in render and redraw when results change |
+| [`cx-query`](https://github.com/ryohey/cx-query/tree/main/crates/cx-query) | The query client, cache, dependency tracking, and runtime |
+| [`cx-query-gpui`](https://github.com/ryohey/cx-query/tree/main/crates/cx-query-gpui) | Read queries in render and redraw when results change |
 
 ### GPUI setup
 
@@ -222,14 +222,14 @@ The adapter uses the types from the `gpui-pre` package. Add these entries
 to the same dependency table. CI uses `gpui-pre` 0.3.9.
 
 ```toml
-cx-query-gpui = { git = "https://github.com/ryohey/cx-query.git" }
+cx-query-gpui = "0.1"
 gpui = { package = "gpui-pre", version = "=0.3.9" }
 ```
 
 Call `cx_query_gpui::init(cx, client)` once with your GPUI `App` and the
 query client you configured at startup.
 
-See [the design notes](DESIGN.md) for cache policy, the reasoning behind
+See [the design notes](https://github.com/ryohey/cx-query/blob/main/DESIGN.md) for cache policy, the reasoning behind
 typed keys, and lessons from moving a desktop app's catalogs onto queries.
 For loading images on desktop, see [peko](https://github.com/ryohey/peko).
 
@@ -239,7 +239,7 @@ Both crates support `wasm32-unknown-unknown`. On this target,
 `Client::builder().build()` uses the browser event loop and timers.
 Use `Browser::run_local` for browser Fetch futures and other
 JavaScript futures that need to stay on that event loop. See the
-[browser HTTP example](HTTP.md#use-reqwest-in-the-browser).
+[browser HTTP example](https://github.com/ryohey/cx-query/blob/main/HTTP.md#use-reqwest-in-the-browser).
 
 For GPUI, start your app with the browser platform from the matching
 `gpui-pre-web` release. The same `init`, `cx.query`, and pagination
@@ -255,7 +255,7 @@ revisions are native APIs. On the web, await fetches and use
 
 Linux is the primary CI platform. CI also tests the workspace on Windows
 and runs WASM tests in headless Chrome.
-See [Contributing](CONTRIBUTING.md) for local checks and
+See [Contributing](https://github.com/ryohey/cx-query/blob/main/CONTRIBUTING.md) for local checks and
 [GitHub Actions](https://github.com/ryohey/cx-query/actions) for CI runs.
 
 ## License

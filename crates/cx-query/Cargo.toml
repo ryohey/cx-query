@@ -6,7 +6,9 @@ edition.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
+homepage.workspace = true
 keywords = ["query", "cache", "async", "deduplication"]
+categories = ["asynchronous", "caching", "gui", "wasm"]
 
 [dependencies]
 anyhow = "1"
@@ -38,6 +40,9 @@ web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
 
 [[example]]
 name = "http"
