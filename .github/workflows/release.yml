@@ -1,0 +1,75 @@
+name: Release
+
+# Pushing a version tag such as v0.2.0 publishes every publishable crate in
+# the workspace to crates.io with Trusted Publishing, so no API token is
+# stored in this repository.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  check:
+    name: Check the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main. Tag a commit that is on main."
+            exit 1
+          fi
+      - name: Check that the tag matches every crate version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mismatched="$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r --arg version "$version" '.packages[] | select(.publish != []) | select(.version != $version) | "\(.name) \(.version)"')"
+          if [ -n "$mismatched" ]; then
+            echo "::error::$GITHUB_REF_NAME does not match these crate versions: $(echo $mismatched)"
+            exit 1
+          fi
+      - name: Package and build every crate
+        run: cargo publish --locked --workspace --dry-run
+
+  publish:
+    name: Publish to crates.io
+    needs: [ci, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up the pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Get a short-lived crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish the workspace
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --workspace
