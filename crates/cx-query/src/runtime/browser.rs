@@ -8,7 +8,7 @@ use wasm_bindgen_futures::spawn_local;
 /// The default runtime on `wasm32-unknown-unknown`.
 ///
 /// Fetches run on the browser event loop and sleep with browser timers.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Browser;
 
 impl Browser {

@@ -41,7 +41,7 @@ Build a client and fetch. Concurrent callers of the same key share one
 fetch, and the output is shared as `Arc<Output>`.
 
 ```rust,ignore
-let client = Client::builder().build();
+let client = Client::new();
 let nine = cx_query::runtime::block_on(client.fetch(Square(3)))?;
 assert_eq!(*nine, 9);
 ```
@@ -59,7 +59,7 @@ Call `init` once when the app starts.
 
 ```rust,ignore
 Application::new().run(|cx| {
-    cx_query_gpui::init(cx, Client::builder().build());
+    cx_query_gpui::init(cx, Client::new());
     // Open windows
 });
 ```

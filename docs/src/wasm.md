@@ -1,7 +1,7 @@
 # WebAssembly
 
 Both crates build for `wasm32-unknown-unknown`. On this target,
-`Client::builder().build()` uses the browser's event loop and timers.
+`Client::new()` uses the browser's event loop and timers.
 
 ## Fetch in the browser
 

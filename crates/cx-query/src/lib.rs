@@ -15,7 +15,7 @@
 //!     }
 //! }
 //!
-//! let client = Client::builder().build();
+//! let client = Client::new();
 //! # #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 //! assert_eq!(*cx_query::runtime::block_on(client.fetch(Square(3))).unwrap(), 9);
 //! ```

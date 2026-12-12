@@ -236,7 +236,7 @@ For loading images on desktop, see [peko](https://github.com/ryohey/peko).
 ## Browser (WASM)
 
 Both crates support `wasm32-unknown-unknown`. On this target,
-`Client::builder().build()` uses the browser event loop and timers.
+`Client::new()` uses the browser event loop and timers.
 Use `Browser::run_local` for browser Fetch futures and other
 JavaScript futures that need to stay on that event loop. See the
 [browser HTTP example](https://github.com/ryohey/cx-query/blob/main/HTTP.md#use-reqwest-in-the-browser).

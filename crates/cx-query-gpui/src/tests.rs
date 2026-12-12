@@ -136,7 +136,7 @@ impl Render for FeedView {
 fn appending_from_gpui_redraws_the_observing_view() {
     let mut app = TestAppContext::single();
     app.executor().allow_parking();
-    app.update(|cx| init(cx, Client::builder().build()));
+    app.update(|cx| init(cx, Client::new()));
     let (view, cx) = app.add_window_view(|_, _| FeedView::default());
     for expected in [&[1][..], &[1, 2][..]] {
         if expected.len() == 2 {

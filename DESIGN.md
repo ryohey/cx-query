@@ -214,7 +214,7 @@ impl Query for Square {
     }
 }
 
-let client = Client::builder().build();
+let client = Client::new();
 assert_eq!(*cx_query::runtime::block_on(client.fetch(Square(3))).unwrap(), 9);
 ```
 

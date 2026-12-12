@@ -4,7 +4,7 @@ use crate::ctx::Reads;
 use crate::error::ResetError;
 use crate::flight::FetchKind;
 use crate::{Data, FetchContext, Options, Query};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -48,6 +48,7 @@ pub trait InfiniteQuery: Clone + Eq + Hash + Debug + Send + Sync + 'static {
 pub struct Infinite<Q>(pub Q);
 
 /// What a request for the next page did.
+#[derive(Debug)]
 pub enum NextPage<T> {
     /// The list was empty, so the request loaded its first page.
     Loaded(Arc<T>),
@@ -113,6 +114,20 @@ impl<Q: InfiniteQuery> Data<InfiniteData<Q>> {
             .as_ref()
             .filter(|failure| failure.kind == FetchKind::NextPage)
             .map(|failure| &failure.error)
+    }
+}
+
+impl<Q: InfiniteQuery> Debug for InfiniteData<Q>
+where
+    Q::Page: Debug,
+    Q::PageParam: Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InfiniteData")
+            .field("pages", &self.pages().collect::<Vec<_>>())
+            .field("page_params", &self.page_params().collect::<Vec<_>>())
+            .field("next", &self.next)
+            .finish()
     }
 }
 

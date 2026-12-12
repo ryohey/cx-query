@@ -1,11 +1,13 @@
 //! What a view sees of a query now.
 
 use crate::flight::FetchKind;
+use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
 /// A query's state for a view. `Failed` only while there is no output: a
 /// refresh that fails keeps `Ready`, with the error in [`Data::error`].
+#[derive(Debug)]
 pub enum Fetched<T> {
     Loading,
     Ready(Data<T>),
@@ -65,5 +67,15 @@ impl<T> Clone for Data<T> {
             fetching: self.fetching,
             error: self.error.clone(),
         }
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Data<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Data")
+            .field("output", &self.output)
+            .field("refreshing", &self.is_refreshing())
+            .field("error", &self.error().map(|error| format!("{error:#}")))
+            .finish()
     }
 }

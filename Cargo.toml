@@ -9,6 +9,9 @@ readme = "README.md"
 repository = "https://github.com/ryohey/cx-query"
 homepage = "https://ryohey.github.io/cx-query/"
 
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
 type_complexity = "allow"

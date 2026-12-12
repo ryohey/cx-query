@@ -5,6 +5,7 @@ use crate::error::{CycleError, DependencyError, MissingHandleError};
 use crate::flight::Flight;
 use crate::{Query, Source};
 use std::any::{TypeId, type_name};
+use std::fmt;
 
 use std::sync::{Arc, Mutex};
 
@@ -96,5 +97,13 @@ impl FetchContext {
 
     pub(crate) fn reads(&self) -> std::sync::MutexGuard<'_, Reads> {
         self.reads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl fmt::Debug for FetchContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchContext")
+            .field("query", &self.id)
+            .finish_non_exhaustive()
     }
 }

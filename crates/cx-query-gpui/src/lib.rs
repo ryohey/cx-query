@@ -4,7 +4,7 @@
 //! ```ignore
 //! use cx_query_gpui::prelude::*;
 //!
-//! cx_query_gpui::init(cx, Client::builder().build());
+//! cx_query_gpui::init(cx, Client::new());
 //!
 //! impl Render for UserCard {
 //!     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -66,6 +66,7 @@ struct Previous {
 }
 
 /// A query result with an opt-in placeholder for a page change.
+#[derive(Debug)]
 pub enum WithPrevious<T> {
     Loading,
     Ready(Data<T>),

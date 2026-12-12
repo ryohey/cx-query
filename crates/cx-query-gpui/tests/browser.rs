@@ -56,7 +56,7 @@ async fn appending_a_page_redraws_a_gpui_web_view() {
         let (sender, mut rendered) = mpsc::unbounded();
         let (started, launched) = oneshot::channel();
         let app = Application::with_platform(platform).run_embedded(move |cx| {
-            cx_query_gpui::init(cx, Client::builder().build());
+            cx_query_gpui::init(cx, Client::new());
             let window = cx.open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|_| FeedView(sender))
             });

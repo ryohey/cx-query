@@ -880,6 +880,7 @@ impl Drop for Wait {
 
 /// A view's interest in one entry: while it lives the entry is in use and
 /// `on_change` hears when what the view sees changes.
+#[must_use = "the query is in use only while its observer lives"]
 pub struct Observer {
     inner: Weak<Inner>,
     id: QueryId,
@@ -906,6 +907,12 @@ impl Drop for Observer {
 }
 
 impl Client {
+    /// A client with the default runtime, no handles and the library's
+    /// options; the same as `Client::builder().build()`.
+    pub fn new() -> Self {
+        Self::builder().build()
+    }
+
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
     }
@@ -1242,7 +1249,10 @@ impl Client {
     }
 }
 
+/// How a [`Client`] is made: its runtime, the handles fetches read, its
+/// default options, its capacity and its error hook.
 #[derive(Default)]
+#[must_use = "a builder does nothing until it is built"]
 pub struct ClientBuilder {
     runtime: Option<Arc<dyn Runtime>>,
     handles: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
@@ -1293,5 +1303,39 @@ impl ClientBuilder {
                 on_error: Mutex::new(self.on_error),
             }),
         }
+    }
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let store = self.inner.lock();
+        f.debug_struct("Client")
+            .field("entries", &store.entries.len())
+            .field("weight", &store.weight)
+            .field("capacity", &self.inner.capacity)
+            .field("defaults", &self.inner.defaults)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("handles", &self.handles.len())
+            .field("defaults", &self.defaults)
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Observer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Observer").field("id", &self.id).finish()
     }
 }
