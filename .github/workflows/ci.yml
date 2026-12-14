@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
       - name: Set up the pinned Rust toolchain
         run: rustup show active-toolchain
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
@@ -58,6 +60,8 @@ jobs:
           curl --fail --location --silent --show-error "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/${archive}.tar.gz" -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
           tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test with headless Chrome
         run: |
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"

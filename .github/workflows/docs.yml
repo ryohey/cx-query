@@ -34,6 +34,8 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Set up the pinned Rust toolchain
         run: rustup show active-toolchain
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the guide
         run: mdbook build docs
       - name: Build API documentation
